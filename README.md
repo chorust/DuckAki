@@ -1,5 +1,7 @@
 # DuckAki
 
+中文 | [English](README.en.md)
+
 **AKShare, but in DuckDB.**
 
 DuckAki 是一个纯 Rust 编写的 DuckDB 原生 C API 扩展，支持在 DuckDB 中通过标准 SQL 表函数直接获取 A 股行情与代码列表，并与本地表关联或物化为 DuckDB 表与 Parquet 文件，无需 Python、AKShare、AKTools 或后台服务。
