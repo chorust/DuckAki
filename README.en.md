@@ -10,7 +10,7 @@ DuckAki is a native DuckDB C API extension written in pure Rust for querying Chi
 
 ## Features
 
-- **Native C API architecture**: Pure Rust (edition 2024) on DuckDB C API V1 / V2. DuckDB 1.5.x uses V1; DuckDB 2.0.0 uses V2.
+- **Native extension** — Runs directly in DuckDB using Rust and the DuckDB C API.
 - **Standard SQL table functions**: Provides `aki_datasets()`, `aki_stock_daily()` (fixed 12-column schema with `none` / `qfq` / `hfq` adjustments), and `aki_stock_list()`.
 - **Host safety boundaries**: Zero network requests during bind; `SET enable_external_access=false` blocks all networked functions (`aki_datasets()` remains available offline); access policy is re-checked at execution; callback panics and errors are isolated with explicit error codes (`DUCKAKI_*`).
 - **Multi-version, multi-platform releases**: [GitHub Releases](https://github.com/chorust/DuckAki/releases) provides 16 prebuilt artifacts covering **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64, macOS Intel / Apple Silicon**.
@@ -36,8 +36,8 @@ DUCKDB_VERSION=$(duckdb -list -noheader :memory: "SELECT version();")
 PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ASSET="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.duckdb_extension.gz"
 
-curl -fsSL "https://github.com/chorust/DuckAki/releases/download/${DUCKAKI_VERSION}/${ASSET}" \
-  | gunzip -c > duckaki.duckdb_extension
+curl -fsSLO "https://github.com/chorust/DuckAki/releases/download/${DUCKAKI_VERSION}/${ASSET}" &&
+  gunzip -c "${ASSET}" > duckaki.duckdb_extension
 ```
 
 GitHub Release artifacts are unsigned; only load extensions from trusted sources. Start the CLI with `-unsigned` (or set `allow_unsigned_extensions=true` in the Python API):
@@ -62,14 +62,13 @@ PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ZIP="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.zip"
 BASE="https://github.com/chorust/DuckAki/releases/download/${DUCKAKI_VERSION}"
 
-curl -fsSLO "${BASE}/${ZIP}"
-curl -fsSLO "${BASE}/SHA256SUMS"
-
+curl -fsSLO "${BASE}/${ZIP}" &&
+curl -fsSLO "${BASE}/SHA256SUMS" &&
 if command -v sha256sum >/dev/null 2>&1; then
   grep -F "  ${ZIP}" SHA256SUMS | sha256sum --check -
 else
   grep -F "  ${ZIP}" SHA256SUMS | shasum -a 256 --check
-fi
+fi &&
 unzip -p "${ZIP}" duckaki.duckdb_extension > duckaki.duckdb_extension
 ```
 
@@ -147,7 +146,11 @@ More SQL examples (CTAS, JOIN, monthly aggregates, Parquet read/write) are in [d
 
 ## Dev
 
+Run these commands from the repository root. Building requires Rust, Python 3, and `make`.
+
 ```bash
+git submodule update --init --recursive
+
 # Set up the virtualenv and dependencies (defaults to TARGET_DUCKDB_VERSION=v1.5.5; includes pytz for TIMESTAMPTZ)
 make configure
 
@@ -158,10 +161,13 @@ make release
 make test_offline
 ```
 
-Build for another target DuckDB version (`v1.5.4`, `v1.5.5`, `v1.5.6`, `v2.0.0`):
+Set `TARGET_DUCKDB_VERSION` to build a release artifact for DuckDB `v1.5.4`, `v1.5.6`, or `v2.0.0`. To reproduce the DuckDB `v2.0.1` community build with the stable `v1.5.6` C API, set `DUCKDB_VERSION` as shown below.
 
 ```bash
-TARGET_DUCKDB_VERSION=v2.0.0 make configure release test_offline
+export DUCKDB_VERSION=v2.0.1
+make configure
+make release
+make test_offline
 ```
 
 Load the local build directly in DuckDB CLI:

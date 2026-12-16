@@ -10,7 +10,7 @@ DuckAki 是一个纯 Rust 编写的 DuckDB 原生 C API 扩展，支持在 DuckD
 
 ## Features
 
-- **原生 C API 架构**：基于 DuckDB C API V1 / V2，纯 Rust（edition 2024）实现。DuckDB 1.5.x 使用 V1，DuckDB 2.0.0 使用 V2。
+- **原生扩展**：使用 Rust 和 DuckDB C API 实现，直接在 DuckDB 中运行。
 - **标准 SQL 表函数**：提供 `aki_datasets()`、`aki_stock_daily()`（12 列固定结构，支持 `none` / `qfq` / `hfq` 复权）与 `aki_stock_list()`。
 - **宿主安全边界**：Bind 阶段零网络请求；`SET enable_external_access=false` 会阻断所有联网函数（`aki_datasets()` 保持离线可用）；执行阶段复检访问策略，回调 panic 与错误隔离，返回明确错误码（`DUCKAKI_*`）。
 - **多版本与多平台发布**：[GitHub Releases](https://github.com/chorust/DuckAki/releases) 提供 **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64、macOS Intel / Apple Silicon** 共 16 组预编译产物。
@@ -36,8 +36,8 @@ DUCKDB_VERSION=$(duckdb -list -noheader :memory: "SELECT version();")
 PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ASSET="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.duckdb_extension.gz"
 
-curl -fsSL "https://github.com/chorust/DuckAki/releases/download/${DUCKAKI_VERSION}/${ASSET}" \
-  | gunzip -c > duckaki.duckdb_extension
+curl -fsSLO "https://github.com/chorust/DuckAki/releases/download/${DUCKAKI_VERSION}/${ASSET}" &&
+  gunzip -c "${ASSET}" > duckaki.duckdb_extension
 ```
 
 GitHub Release 产物未签名，请只加载可信来源。CLI 需使用 `-unsigned` 启动（Python API 可设置 `allow_unsigned_extensions=true`）：
@@ -62,14 +62,13 @@ PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ZIP="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.zip"
 BASE="https://github.com/chorust/DuckAki/releases/download/${DUCKAKI_VERSION}"
 
-curl -fsSLO "${BASE}/${ZIP}"
-curl -fsSLO "${BASE}/SHA256SUMS"
-
+curl -fsSLO "${BASE}/${ZIP}" &&
+curl -fsSLO "${BASE}/SHA256SUMS" &&
 if command -v sha256sum >/dev/null 2>&1; then
   grep -F "  ${ZIP}" SHA256SUMS | sha256sum --check -
 else
   grep -F "  ${ZIP}" SHA256SUMS | shasum -a 256 --check
-fi
+fi &&
 unzip -p "${ZIP}" duckaki.duckdb_extension > duckaki.duckdb_extension
 ```
 
@@ -147,7 +146,11 @@ COPY stock_archive TO 'stock_archive.parquet' (FORMAT PARQUET);
 
 ## Dev
 
+在仓库根目录运行以下命令。构建需要 Rust、Python 3 和 `make`。
+
 ```bash
+git submodule update --init --recursive
+
 # 配置虚拟环境与依赖（默认 TARGET_DUCKDB_VERSION=v1.5.5，含 Python TIMESTAMPTZ 所需的 pytz）
 make configure
 
@@ -158,10 +161,13 @@ make release
 make test_offline
 ```
 
-构建其他目标版本（支持 `v1.5.4`、`v1.5.5`、`v1.5.6`、`v2.0.0`）：
+构建 DuckDB `v1.5.4`、`v1.5.6` 或 `v2.0.0` 对应的发行产物时，设置 `TARGET_DUCKDB_VERSION`。要复现 DuckDB `v2.0.1` 的社区构建，在下列命令中设置 `DUCKDB_VERSION`，使用 `v1.5.6` 稳定 C API。
 
 ```bash
-TARGET_DUCKDB_VERSION=v2.0.0 make configure release test_offline
+export DUCKDB_VERSION=v2.0.1
+make configure
+make release
+make test_offline
 ```
 
 本地直接加载构建产物：

@@ -5,30 +5,26 @@ PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 EXTENSION_NAME=duckaki
 
-# Set to 1 to enable Unstable API (binaries will only work on TARGET_DUCKDB_VERSION, forwards compatibility will be broken)
-USE_UNSTABLE_C_API=1
-
-# Target DuckDB version
-TARGET_DUCKDB_VERSION ?= v1.5.5
+# Community CI supplies the runtime version. The 1.5.6 stable C API also
+# exposes the client-context functions DuckAki uses in DuckDB 2.0.1.
+ifeq ($(DUCKDB_VERSION),v2.0.1)
+TARGET_DUCKDB_VERSION ?= v1.5.6
+USE_UNSTABLE_C_API = 0
+else
+TARGET_DUCKDB_VERSION ?= $(or $(DUCKDB_VERSION),v1.5.5)
+USE_UNSTABLE_C_API = 1
+endif
+DUCKAKI_RUNTIME_VERSION = $(patsubst v%,%,$(or $(DUCKDB_VERSION),$(TARGET_DUCKDB_VERSION)))
 PYTHON_BIN ?= $(shell which python3.11 2>/dev/null || which python3)
 
 all: configure debug
 
-# Pin DuckDB and install pytz for Python TIMESTAMPTZ result conversion.
-# Must be set before base.Makefile, which otherwise defaults DUCKDB_PIP_INSTALL?=duckdb.
-ifeq ($(TARGET_DUCKDB_VERSION),v2.0.0)
-DUCKDB_PIP_INSTALL ?= duckdb==2.0.0 pytz
-else ifeq ($(TARGET_DUCKDB_VERSION),v1.5.4)
-DUCKDB_PIP_INSTALL ?= duckdb==1.5.4 pytz
-else ifeq ($(TARGET_DUCKDB_VERSION),v1.5.6)
-DUCKDB_PIP_INSTALL ?= duckdb==1.5.6 pytz
-else
-DUCKDB_PIP_INSTALL ?= duckdb==1.5.5 pytz
-endif
-
 # Include makefiles from DuckDB
 include extension-ci-tools/makefiles/c_api_extensions/base.Makefile
 include extension-ci-tools/makefiles/c_api_extensions/rust.Makefile
+
+# Pin the runtime and install pytz for Python TIMESTAMPTZ result conversion.
+DUCKDB_PIP_INSTALL = duckdb==$(DUCKAKI_RUNTIME_VERSION) pytz
 
 # Use root Cargo.toml/Cargo.lock for default v1.5.5; select pinned manifest without overwriting tracked files for other versions.
 ifeq ($(TARGET_DUCKDB_VERSION),v1.5.5)
@@ -48,7 +44,7 @@ extension_version:
 	@echo "Writing version $$(cat configure/extension_version.txt) to configure/extension_version.txt"
 
 sync_venv_duckdb: venv
-	@expected_ver="$(patsubst v%,%,$(TARGET_DUCKDB_VERSION))"; \
+	@expected_ver="$(DUCKAKI_RUNTIME_VERSION)"; \
 	actual_ver="$$($(PYTHON_VENV_BIN) -c 'import duckdb; print(duckdb.__version__)' 2>/dev/null || true)"; \
 	if [ "$$actual_ver" != "$$expected_ver" ]; then \
 		echo "Syncing venv duckdb from '$$actual_ver' to '$$expected_ver'..."; \
@@ -56,6 +52,8 @@ sync_venv_duckdb: venv
 	fi
 
 configure: venv sync_venv_duckdb platform extension_version
+
+configure_ci: configure
 
 build_extension_library_debug: check_configure
 	DUCKDB_EXTENSION_NAME=$(EXTENSION_NAME) DUCKDB_EXTENSION_MIN_DUCKDB_VERSION=$(TARGET_DUCKDB_VERSION) cargo build --locked $(CARGO_MANIFEST_FLAGS) $(CARGO_OVERRIDE_DUCKDB_RS_FLAG) $(TARGET_INFO)

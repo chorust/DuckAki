@@ -80,4 +80,4 @@ python3 scripts/release_tools.py matrix
 - **草稿创建后中断**：Release 仍为草稿，不会对用户公开。检查 GitHub 草稿的资产名和 SHA256，与该次 workflow 的 `release-assets` 对比；由维护者补齐或修复草稿资产，确认 34 个名称和校验和全部正确后再公开。workflow 会拒绝覆盖已有草稿，因此不要盲目重跑同一 tag。
 - **Release 已公开**：同一 tag 再次发布会被拒绝。修复应通过新的版本和 tag 完成；不得移动或重写已发布 tag。
 
-用户侧的 gzip 与 ZIP 安装步骤见 [README 安装说明](../README.md#1-从-github-release-安装)。
+用户侧的 gzip 与 ZIP 安装步骤见 [README 安装说明](../README.md#github-release)。
