@@ -148,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           extension="build/release/extension/duckaki/duckaki.duckdb_extension"
-          python scripts/release_tools.py smoke \
+          "${PYTHON_BIN}" scripts/release_tools.py smoke \
             --duckdb-version "${TARGET_DUCKDB_VERSION}" \
             --platform "${DUCKDB_PLATFORM}" \
             --cli-path "${DUCKDB_CLI_PATH}" \
@@ -163,7 +163,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/release_tools.py package \
+          "${PYTHON_BIN}" scripts/release_tools.py package \
             --tag "${DUCKAKI_RELEASE_TAG}" \
             --duckdb-version "${TARGET_DUCKDB_VERSION}" \
             --platform "${DUCKDB_PLATFORM}" \
