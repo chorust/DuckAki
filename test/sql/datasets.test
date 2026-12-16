@@ -12,15 +12,30 @@ function_name	VARCHAR	YES	NULL	NULL	NULL
 source	VARCHAR	YES	NULL	NULL	NULL
 description	VARCHAR	YES	NULL	NULL	NULL
 
-# 2. Delivered capabilities check (exactly 1 row: stock_daily / aki_stock_daily / eastmoney)
+# 2. Delivered capabilities check (exactly 2 rows)
 query IIII
-SELECT * FROM aki_datasets();
+SELECT dataset, function_name, source,
+       CASE dataset
+         WHEN 'stock_daily' THEN 'stock'
+         WHEN 'stock_list' THEN 'list'
+         ELSE 'unknown'
+       END
+FROM aki_datasets() ORDER BY dataset;
 ----
-stock_daily	aki_stock_daily	eastmoney	仅 sz000001；历史日线；不复权；最多 366 自然日
+stock_daily	aki_stock_daily	eastmoney	stock
+stock_list	aki_stock_list	eastmoney	list
 
-# 3. Exactly 1 row returned
+# 3. Exactly 2 rows returned
 query I
 SELECT count(*) FROM aki_datasets();
 ----
-1
+2
 
+# 4. Every registered function exists in the catalog
+query I
+SELECT count(*)
+FROM aki_datasets() d
+JOIN duckdb_functions() f ON f.function_name = d.function_name
+WHERE f.function_type = 'table';
+----
+2

@@ -16,7 +16,7 @@ on:
 jobs:
   offline-regression:
     name: Offline Host & SQL Regression (macOS arm64)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -61,3 +61,38 @@ jobs:
         if: ${{ inputs.run_live_smoke == true }}
         run: |
           duckdb -unsigned -c "LOAD '$(pwd)/build/release/extension/duckaki/duckaki.duckdb_extension'; $(cat tests/live/smoke.sql)"
+
+  release-tools:
+    name: Release tooling contracts
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Test release tooling
+        run: make test_release_tools
+
+      - name: Check tag and matrix contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_version="$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          python scripts/release_tools.py validate-tag "v${cargo_version}"
+          python scripts/release_tools.py matrix > "${RUNNER_TEMP}/release-matrix.json"
+          python - "${RUNNER_TEMP}/release-matrix.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          matrix = json.loads(Path(sys.argv[1]).read_text())
+          assert set(matrix) == {"include"}
+          assert len(matrix["include"]) == 16
+          pairs = {(item["duckdb_version"], item["platform"]) for item in matrix["include"]}
+          assert len(pairs) == 16
+          PY

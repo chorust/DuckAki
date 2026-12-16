@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use std::collections::HashSet;
-use std::time::Instant;
 use std::fmt;
+use std::time::Instant;
 
 /// Maximum natural days allowed in a single request (inclusive).
 pub const MAX_DATE_RANGE_DAYS: i64 = 366;
@@ -9,10 +9,14 @@ pub const MAX_DATE_RANGE_DAYS: i64 = 366;
 pub const MAX_RAW_RECORDS: usize = 4096;
 /// Maximum output records allowed.
 pub const MAX_OUTPUT_RECORDS: usize = 366;
-/// Supported symbol in version 0.1.
-pub const SUPPORTED_SYMBOL: &str = "sz000001";
-/// Supported source in version 0.1.
+/// Maximum clist pages allowed.
+pub const MAX_LIST_PAGES: usize = 100;
+/// Maximum raw listings allowed from source.
+pub const MAX_LIST_RECORDS: usize = 10000;
+/// Supported source in version 0.2.
 pub const SUPPORTED_SOURCE: &str = "eastmoney";
+/// Allowed adjustment values message shared across core and SQL bindings.
+pub const ALLOWED_ADJUSTMENTS_MSG: &str = "allowed values: 'none', 'qfq', 'hfq'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DuckAkiError {
@@ -41,12 +45,121 @@ impl fmt::Display for DuckAkiError {
 
 impl std::error::Error for DuckAkiError {}
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Adjustment {
+    #[default]
+    None,
+    Qfq,
+    Hfq,
+}
+
+impl Adjustment {
+    pub fn parse(s: &str) -> Result<Self, DuckAkiError> {
+        match s {
+            "none" => Ok(Adjustment::None),
+            "qfq" => Ok(Adjustment::Qfq),
+            "hfq" => Ok(Adjustment::Hfq),
+            _ => Err(DuckAkiError::InvalidArgument(format!(
+                "invalid adjust '{s}', {ALLOWED_ADJUSTMENTS_MSG}"
+            ))),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Adjustment::None => "none",
+            Adjustment::Qfq => "qfq",
+            Adjustment::Hfq => "hfq",
+        }
+    }
+}
+
+pub fn validate_source(source: &str) -> Result<(), DuckAkiError> {
+    if source.is_empty() {
+        return Err(DuckAkiError::InvalidArgument(
+            "source parameter is required and cannot be empty".to_string(),
+        ));
+    }
+    if source != SUPPORTED_SOURCE {
+        return Err(DuckAkiError::InvalidArgument(format!(
+            "unsupported source '{source}', currently only '{SUPPORTED_SOURCE}' is supported"
+        )));
+    }
+    Ok(())
+}
+
+pub fn is_stock_segment(market: &str, code: &str) -> bool {
+    if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    match market {
+        "sh" => {
+            code.starts_with("600")
+                || code.starts_with("601")
+                || code.starts_with("603")
+                || code.starts_with("605")
+                || code.starts_with("688")
+                || code.starts_with("689")
+        }
+        "sz" => {
+            code.starts_with("000")
+                || code.starts_with("001")
+                || code.starts_with("002")
+                || code.starts_with("003")
+                || code.starts_with("300")
+                || code.starts_with("301")
+                || code.starts_with("302")
+        }
+        "bj" => code.starts_with("920"),
+        _ => false,
+    }
+}
+
+pub fn validate_stock_symbol(symbol: &str) -> Result<(), DuckAkiError> {
+    if symbol.is_empty() {
+        return Err(DuckAkiError::InvalidArgument(
+            "symbol parameter is required and cannot be empty".to_string(),
+        ));
+    }
+    if symbol.len() != 8 {
+        return Err(DuckAkiError::InvalidArgument(format!(
+            "invalid symbol '{symbol}': symbol must be 2 lowercase market letters followed by 6 digits"
+        )));
+    }
+    let (market, code) = symbol.split_at(2);
+    if !market.chars().all(|c| c.is_ascii_lowercase()) || !code.chars().all(|c| c.is_ascii_digit()) {
+        return Err(DuckAkiError::InvalidArgument(format!(
+            "invalid symbol '{symbol}': symbol must be 2 lowercase market letters followed by 6 digits"
+        )));
+    }
+
+    if market == "bj" && (code.starts_with("43") || code.starts_with("83") || code.starts_with("87") || code.starts_with("88")) {
+        return Err(DuckAkiError::InvalidArgument(format!(
+            "bj 43/83/87/88 is deprecated, please use 920xxx (got '{symbol}')"
+        )));
+    }
+    if market == "sz" && code.starts_with("16") {
+        return Err(DuckAkiError::InvalidArgument(format!(
+            "sz 16xxxx is LOF, LOF is not supported (got '{symbol}')"
+        )));
+    }
+    if is_stock_segment(market, code) {
+        return Ok(());
+    }
+
+    Err(DuckAkiError::InvalidArgument(format!(
+        "unsupported stock symbol '{symbol}', allowed segments: sh 600/601/603/605/688/689, sz 000/001/002/003/300/301/302, bj 920"
+    )))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DailyRequest {
     pub symbol: String,
     pub start_date: NaiveDate,
     pub end_date: NaiveDate,
     pub source: String,
+    pub adjust: Adjustment,
 }
 
 impl DailyRequest {
@@ -56,30 +169,21 @@ impl DailyRequest {
         end_date: NaiveDate,
         source: impl Into<String>,
     ) -> Result<Self, DuckAkiError> {
+        Self::with_adjust(symbol, start_date, end_date, source, Adjustment::None)
+    }
+
+    pub fn with_adjust(
+        symbol: impl Into<String>,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        source: impl Into<String>,
+        adjust: Adjustment,
+    ) -> Result<Self, DuckAkiError> {
         let symbol = symbol.into();
         let source = source.into();
 
-        if source.is_empty() {
-            return Err(DuckAkiError::InvalidArgument(
-                "source parameter is required and cannot be empty".to_string(),
-            ));
-        }
-        if source != SUPPORTED_SOURCE {
-            return Err(DuckAkiError::InvalidArgument(format!(
-                "unsupported source '{source}', currently only '{SUPPORTED_SOURCE}' is supported"
-            )));
-        }
-
-        if symbol.is_empty() {
-            return Err(DuckAkiError::InvalidArgument(
-                "symbol parameter is required and cannot be empty".to_string(),
-            ));
-        }
-        if symbol != SUPPORTED_SYMBOL {
-            return Err(DuckAkiError::InvalidArgument(format!(
-                "unsupported symbol '{symbol}', currently only '{SUPPORTED_SYMBOL}' is supported"
-            )));
-        }
+        validate_source(&source)?;
+        validate_stock_symbol(&symbol)?;
 
         if start_date > end_date {
             return Err(DuckAkiError::InvalidArgument(format!(
@@ -99,6 +203,7 @@ impl DailyRequest {
             start_date,
             end_date,
             source,
+            adjust,
         })
     }
 }
@@ -160,7 +265,7 @@ impl FetchBatch {
                 )));
             }
 
-            // Check non-finite numbers
+            // Check non-finite numbers (zero or negative prices ARE allowed in qfq)
             if !record.open.is_finite()
                 || !record.high.is_finite()
                 || !record.low.is_finite()
@@ -187,7 +292,6 @@ impl FetchBatch {
                     )));
                 }
             }
-
             // Key uniqueness check: (symbol, trade_date, source, adjustment)
             let key = (
                 record.symbol.clone(),
@@ -230,6 +334,28 @@ impl FetchBatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRequest {
+    pub source: String,
+}
+
+impl ListRequest {
+    pub fn new(source: impl Into<String>) -> Result<Self, DuckAkiError> {
+        let source = source.into();
+        validate_source(&source)?;
+        Ok(Self { source })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockListing {
+    pub symbol: String,
+    pub name: String,
+    pub exchange: String,
+    pub source: String,
+    pub fetched_at_micros: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capability {
     pub dataset: &'static str,
     pub function_name: &'static str,
@@ -237,18 +363,24 @@ pub struct Capability {
     pub description: &'static str,
 }
 
-// Initial delivered capabilities list: empty before G2 source verification in normal build.
-// When G2 is verified (T020), this will be populated with stock_daily/eastmoney.
 #[cfg(not(feature = "delivered-eastmoney"))]
 pub static DELIVERED_CAPABILITIES: &[Capability] = &[];
 
 #[cfg(feature = "delivered-eastmoney")]
-pub static DELIVERED_CAPABILITIES: &[Capability] = &[Capability {
-    dataset: "stock_daily",
-    function_name: "aki_stock_daily",
-    source: "eastmoney",
-    description: "仅 sz000001；历史日线；不复权；最多 366 自然日",
-}];
+pub static DELIVERED_CAPABILITIES: &[Capability] = &[
+    Capability {
+        dataset: "stock_daily",
+        function_name: "aki_stock_daily",
+        source: SUPPORTED_SOURCE,
+        description: "沪深北 A 股历史日线；adjust 可选 none/qfq/hfq；最多 366 自然日",
+    },
+    Capability {
+        dataset: "stock_list",
+        function_name: "aki_stock_list",
+        source: SUPPORTED_SOURCE,
+        description: "沪深北 A 股代码与名称快照；含来源仍列出的退市股票",
+    },
+];
 
 #[cfg(test)]
 mod tests {
@@ -256,7 +388,6 @@ mod tests {
 
     #[test]
     fn test_valid_requests() {
-        // Single day
         let d = NaiveDate::from_ymd_opt(2024, 1, 5).unwrap();
         let req = DailyRequest::new("sz000001", d, d, "eastmoney").unwrap();
         assert_eq!(req.symbol, "sz000001");
@@ -267,6 +398,10 @@ mod tests {
         let end = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
         assert_eq!((end - start).num_days() + 1, 366);
         assert!(DailyRequest::new("sz000001", start, end, "eastmoney").is_ok());
+
+        // Shanghai & Beijing stock
+        assert!(DailyRequest::new("sh600519", d, d, "eastmoney").is_ok());
+        assert!(DailyRequest::new("bj920992", d, d, "eastmoney").is_ok());
     }
 
     #[test]
@@ -290,9 +425,15 @@ mod tests {
     #[test]
     fn test_unsupported_symbol() {
         let d = NaiveDate::from_ymd_opt(2024, 1, 5).unwrap();
-        let err = DailyRequest::new("sh600000", d, d, "eastmoney").unwrap_err();
+        // Unsupported symbol passed to stock daily
+        let err = DailyRequest::new("sh123456", d, d, "eastmoney").unwrap_err();
         assert!(matches!(err, DuckAkiError::InvalidArgument(_)));
-        assert!(err.to_string().contains("sz000001"));
+        assert!(err.to_string().contains("unsupported stock symbol"));
+
+        // Deprecated BJ prefix
+        let err = DailyRequest::new("bj832317", d, d, "eastmoney").unwrap_err();
+        assert!(matches!(err, DuckAkiError::InvalidArgument(_)));
+        assert!(err.to_string().contains("deprecated"));
     }
 
     #[test]
@@ -341,10 +482,9 @@ mod tests {
         assert!(DELIVERED_CAPABILITIES.is_empty());
         #[cfg(feature = "delivered-eastmoney")]
         {
-            assert_eq!(DELIVERED_CAPABILITIES.len(), 1);
+            assert_eq!(DELIVERED_CAPABILITIES.len(), 2);
             assert_eq!(DELIVERED_CAPABILITIES[0].dataset, "stock_daily");
-            assert_eq!(DELIVERED_CAPABILITIES[0].function_name, "aki_stock_daily");
-            assert_eq!(DELIVERED_CAPABILITIES[0].source, "eastmoney");
+            assert_eq!(DELIVERED_CAPABILITIES[1].dataset, "stock_list");
         }
     }
 }

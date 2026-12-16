@@ -1,55 +1,46 @@
 -- =====================================================================
--- DuckAki End-to-End Live Smoke Test (SC-001, SC-007)
+-- DuckAki End-to-End Smoke Test (002-adjust-datasets-release)
 -- Extension: duckaki (C extension API, unstable struct abi: C_STRUCT_UNSTABLE)
--- Target Platform: Darwin arm64, DuckDB v1.5.5
+-- Targets: DuckDB v1.5.4, v1.5.5, v1.5.6, v2.0.0
 -- =====================================================================
--- Run via the quickstart command, which loads the release artifact with DuckDB -cmd.
 
--- 1. Capability Discovery
-SELECT * FROM aki_datasets();
+-- 1. Capability Discovery (2 delivered datasets)
+SELECT dataset, function_name, source, description FROM aki_datasets() ORDER BY dataset;
 
--- 2. Materialize 2024 Full Year Daily K-line into In-Memory Table
-CREATE TEMP TABLE daily_2024 AS
-SELECT *
-FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-12-31', source='eastmoney');
+-- 2. Stock Daily with Adjustments (none, qfq, hfq)
+CREATE TEMP TABLE daily_none AS
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='none');
 
--- Check total trading days in 2024
-SELECT count(*) AS total_trading_days, min(trade_date) AS min_date, max(trade_date) AS max_date
-FROM daily_2024;
+CREATE TEMP TABLE daily_qfq AS
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='qfq');
 
--- 3. Query Single Day Verification
-SELECT symbol, trade_date, open, high, low, close, volume_shares, amount, currency, source, adjustment, fetched_at
-FROM daily_2024
-WHERE trade_date = DATE '2024-01-05';
+CREATE TEMP TABLE daily_hfq AS
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='hfq');
 
--- 4. Weekend Query Verification (expect strictly 0 rows)
+-- Verify volume invariance across adjustments on ex-dividend date (2024-06-14)
+SELECT n.trade_date, n.volume_shares AS vol_none, q.volume_shares AS vol_qfq, h.volume_shares AS vol_hfq,
+       n.close AS close_none, q.close AS close_qfq, h.close AS close_hfq
+FROM daily_none n
+JOIN daily_qfq q ON n.trade_date = q.trade_date
+JOIN daily_hfq h ON n.trade_date = h.trade_date
+ORDER BY n.trade_date;
+
+-- 3. Weekend Query Verification (expect strictly 0 rows)
 SELECT count(*) AS weekend_rows
 FROM aki_stock_daily('sz000001', DATE '2024-01-06', DATE '2024-01-07', source='eastmoney');
 
--- 5. Relational Composition: JOIN with Watchlist
-CREATE TEMP TABLE watchlist (symbol VARCHAR PRIMARY KEY, target_price DOUBLE);
-INSERT INTO watchlist VALUES ('sz000001', 10.0);
+-- 4. Stock List Discovery & Sampling
+CREATE TEMP TABLE stock_list AS
+SELECT * FROM aki_stock_list(source='eastmoney');
 
-SELECT w.symbol, d.trade_date, d.close, w.target_price, round(w.target_price - d.close, 2) AS gap
-FROM daily_2024 d
-JOIN watchlist w ON d.symbol = w.symbol
-ORDER BY d.trade_date ASC
-LIMIT 5;
+SELECT count(*) AS total_stocks,
+       count(CASE WHEN exchange = 'sh' THEN 1 END) AS count_sh,
+       count(CASE WHEN exchange = 'sz' THEN 1 END) AS count_sz,
+       count(CASE WHEN exchange = 'bj' THEN 1 END) AS count_bj
+FROM stock_list;
 
--- 6. Relational Composition: Monthly Summary
-SELECT
-    date_trunc('month', trade_date) AS month,
-    round(min(low), 2) AS month_low,
-    round(max(high), 2) AS month_high,
-    round(avg(close), 2) AS avg_close,
-    sum(volume_shares) AS total_volume_shares,
-    round(sum(amount), 2) AS total_turnover_cny
-FROM daily_2024
-GROUP BY month
-ORDER BY month ASC;
+-- 5. Persistence & Parquet Export
+CREATE TABLE persistent_smoke AS SELECT * FROM daily_none;
+COPY persistent_smoke TO 'target/smoke_stock.parquet' (FORMAT PARQUET);
 
--- 7. Persistence & Parquet Export
-CREATE TABLE persistent_smoke AS SELECT * FROM daily_2024;
-COPY persistent_smoke TO 'target/smoke_2024.parquet' (FORMAT PARQUET);
-
-SELECT count(*) AS parquet_read_count FROM read_parquet('target/smoke_2024.parquet');
+SELECT count(*) AS parquet_read_count FROM read_parquet('target/smoke_stock.parquet');

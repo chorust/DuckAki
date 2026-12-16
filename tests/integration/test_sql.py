@@ -83,6 +83,54 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                 return
             return
 
+        if mode == "adjustments":
+            adj_fixture = json.loads((FIXTURES_DIR / "stock_daily_adjustments.json").read_text(encoding="utf-8"))
+            if "fqt=1" in self.path:
+                payload = json.dumps(adj_fixture["stock_qfq"]).encode("utf-8")
+            elif "fqt=2" in self.path:
+                payload = json.dumps(adj_fixture["stock_hfq"]).encode("utf-8")
+            else:
+                payload = json.dumps(adj_fixture["stock_none"]).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        if mode == "clist":
+            import urllib.parse
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            pn = int(qs.get("pn", [1])[0])
+            pages = custom_body if isinstance(custom_body, list) else []
+            if 1 <= pn <= len(pages):
+                page = pages[pn - 1]
+                if isinstance(page, dict) and "__status__" in page:
+                    if page.get("__delay_s__"):
+                        time.sleep(float(page["__delay_s__"]))
+                    status = int(page["__status__"])
+                    raw = page.get("__raw__")
+                    if raw is not None:
+                        payload = raw.encode("utf-8") if isinstance(raw, str) else raw
+                    else:
+                        payload = json.dumps(page.get("__body__", {})).encode("utf-8")
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                payload = json.dumps(page).encode("utf-8")
+            else:
+                payload = b'{"rc": 0, "data": {"total": 0, "diff": []}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
         if mode == "large_headers":
             self.send_response(200)
             self.send_header("X-Oversized", "x" * (32 * 1024))
@@ -252,12 +300,19 @@ class TestG1EngineSafety(TestDuckAkiBase):
     def test_extension_load_and_datasets(self):
         """Extension loads and aki_datasets() works without network requests."""
         con = self.get_connection()
-        res = con.execute("SELECT * FROM aki_datasets();").fetchall()
-        self.assertEqual(len(res), 1)
-        self.assertEqual(res[0][0], "stock_daily")
-        self.assertEqual(res[0][1], "aki_stock_daily")
-        self.assertEqual(res[0][2], "eastmoney")
-        self.assertIn("sz000001", res[0][3])
+        res = con.execute("SELECT * FROM aki_datasets() ORDER BY dataset;").fetchall()
+        self.assertEqual(len(res), 2)
+        self.assertEqual(
+            [row[0] for row in res],
+            ["stock_daily", "stock_list"],
+        )
+        self.assertEqual(
+            [row[1] for row in res],
+            ["aki_stock_daily", "aki_stock_list"],
+        )
+        for row in res:
+            self.assertEqual(row[2], "eastmoney")
+            self.assertTrue(row[3])
         self.assertEqual(self.server.request_count, 0)
 
     def test_zero_network_during_bind_phase(self):
@@ -292,6 +347,22 @@ class TestG1EngineSafety(TestDuckAkiBase):
         self.assertIsInstance(datasets, list)
         self.assertEqual(self.server.request_count, 0)
 
+    def test_external_access_disabled_blocks_all_fetching_entries(self):
+        """All network-backed table functions fail before a request when external access is disabled."""
+        con = self.get_connection()
+        con.execute("SET enable_external_access=false;")
+        queries = [
+            "SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');",
+            "SELECT * FROM aki_stock_list(source='eastmoney');",
+        ]
+        for query in queries:
+            with self.subTest(query=query):
+                with self.assertRaises(Exception) as ctx:
+                    con.execute(query).fetchall()
+                self.assertIn("DUCKAKI_EXTERNAL_ACCESS_DISABLED", str(ctx.exception))
+        self.assertEqual(self.server.request_count, 0)
+        self.assertEqual(con.execute("SELECT count(*) FROM aki_datasets();").fetchone()[0], 2)
+
     def test_prepare_then_disable_external_access_blocks_execution(self):
         """Prepared statement bound before disabling external access must be blocked at execution time."""
         con = self.get_connection()
@@ -322,6 +393,25 @@ class TestG1EngineSafety(TestDuckAkiBase):
         # Subsequent query on the same connection succeeds cleanly
         res = con.execute("SELECT 100 + 23 AS answer;").fetchall()
         self.assertEqual(res, [(123,)])
+
+    def test_callback_panic_is_sanitized_and_connection_survives(self):
+        """A callback panic becomes a sanitized DuckAki error and the host remains usable."""
+        con = self.get_connection()
+        previous = os.environ.get("DUCKAKI_TEST_PANIC")
+        os.environ["DUCKAKI_TEST_PANIC"] = "bind"
+        try:
+            with self.assertRaises(Exception) as ctx:
+                con.execute("SELECT * FROM aki_datasets();").fetchall()
+            message = str(ctx.exception)
+            self.assertIn("DUCKAKI_INTERNAL: internal error occurred", message)
+            self.assertNotIn("sensitive test panic payload", message)
+        finally:
+            if previous is None:
+                os.environ.pop("DUCKAKI_TEST_PANIC", None)
+            else:
+                os.environ["DUCKAKI_TEST_PANIC"] = previous
+
+        self.assertEqual(con.execute("SELECT 100 + 23;").fetchone()[0], 123)
 
     def test_in_flight_interrupt_covers_headers_body_and_output(self):
         """Cancellation fails while waiting for headers, reading a body, and consuming output."""
@@ -763,13 +853,14 @@ class TestUserStory3Datasets(TestDuckAkiBase):
             elapsed = time.perf_counter() - t0
             timings.append(elapsed)
             self.assertLess(elapsed, 2.0, f"Query took {elapsed}s >= 2.0s")
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0][0], "stock_daily")
-            self.assertEqual(rows[0][1], "aki_stock_daily")
-            self.assertEqual(rows[0][2], "eastmoney")
-            self.assertIn("sz000001", rows[0][3])
-            self.assertIn("不复权", rows[0][3])
-            self.assertIn("366", rows[0][3])
+            self.assertEqual(len(rows), 2)
+            datasets = {row[0]: row for row in rows}
+            self.assertEqual(sorted(datasets), ["stock_daily", "stock_list"])
+            for row in rows:
+                self.assertEqual(row[2], "eastmoney")
+                self.assertIn("366", row[3]) if row[0] != "stock_list" else None
+            self.assertIn("qfq", datasets["stock_daily"][3])
+            self.assertIn("退市", datasets["stock_list"][3])
 
         # Strictly 0 network requests
         self.assertEqual(self.server.request_count, 0)
@@ -779,7 +870,7 @@ class TestUserStory3Datasets(TestDuckAkiBase):
         con = self.get_connection()
         con.execute("SET enable_external_access=false;")
         rows = con.execute("SELECT * FROM aki_datasets();").fetchall()
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), 2)
         self.assertEqual(self.server.request_count, 0)
 
 
@@ -1019,6 +1110,294 @@ class TestUserStory5Persistence(TestDuckAkiBase):
         count = con.execute("SELECT count(*) FROM target_tbl;").fetchone()[0]
         self.assertEqual(count, 4)
         self.assertEqual(self.server.request_count, 2)
+
+
+
+class TestUserStory3Adjustments(TestDuckAkiBase):
+    """User Story 3: Stock daily adjustment parameter verification."""
+
+    def test_default_adjust_equals_none(self):
+        """Omitting adjust parameter produces identical result to explicit adjust='none'."""
+        self.server.response_mode = "adjustments"
+        con = self.get_connection()
+        res_default = con.execute(
+            "SELECT symbol, trade_date, open, close, volume_shares, amount, adjustment "
+            "FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney');"
+        ).fetchall()
+        res_none = con.execute(
+            "SELECT symbol, trade_date, open, close, volume_shares, amount, adjustment "
+            "FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='none');"
+        ).fetchall()
+        self.assertEqual(res_default, res_none)
+        self.assertEqual(len(res_default), 3)
+        for row in res_default:
+            self.assertEqual(row[6], "none")
+
+    def test_three_adjustments_volume_and_amount_invariance(self):
+        """Synthetic fixtures keep volume, amount and dates invariant across all adjustments."""
+        self.server.response_mode = "adjustments"
+        con = self.get_connection()
+        rows_none = con.execute(
+            "SELECT trade_date, open, close, volume_shares, amount, adjustment "
+            "FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='none') "
+            "ORDER BY trade_date;"
+        ).fetchall()
+        rows_qfq = con.execute(
+            "SELECT trade_date, open, close, volume_shares, amount, adjustment "
+            "FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='qfq') "
+            "ORDER BY trade_date;"
+        ).fetchall()
+        rows_hfq = con.execute(
+            "SELECT trade_date, open, close, volume_shares, amount, adjustment "
+            "FROM aki_stock_daily('sz000001', DATE '2024-06-13', DATE '2024-06-17', source='eastmoney', adjust='hfq') "
+            "ORDER BY trade_date;"
+        ).fetchall()
+
+        self.assertEqual(len(rows_none), 3)
+        self.assertEqual(len(rows_qfq), 3)
+        self.assertEqual(len(rows_hfq), 3)
+
+        for rn, rq, rh in zip(rows_none, rows_qfq, rows_hfq):
+            # Dates identical
+            self.assertEqual(rn[0], rq[0])
+            self.assertEqual(rn[0], rh[0])
+            # Volume and amount identical across all 3
+            self.assertEqual(rn[3], rq[3])
+            self.assertEqual(rn[3], rh[3])
+            self.assertAlmostEqual(rn[4], rq[4])
+            self.assertAlmostEqual(rn[4], rh[4])
+            # Adjustments match labels
+            self.assertEqual(rn[5], "none")
+            self.assertEqual(rq[5], "qfq")
+            self.assertEqual(rh[5], "hfq")
+            # Prices differ on ex-dividend dates
+            self.assertNotEqual(rn[1], rq[1])
+            self.assertNotEqual(rn[1], rh[1])
+
+    def test_qfq_negative_prices_accepted(self):
+        """A synthetic qfq response with finite negative prices is parsed without error."""
+        adj_fixture = json.loads((FIXTURES_DIR / "stock_daily_adjustments.json").read_text(encoding="utf-8"))
+        self.server.custom_body = json.dumps(adj_fixture["stock_qfq_negative"])
+        self.server.response_mode = "custom"
+        con = self.get_connection()
+        rows = con.execute(
+            "SELECT trade_date, open, close, adjustment "
+            "FROM aki_stock_daily('sz000001', DATE '1991-04-01', DATE '1991-04-05', source='eastmoney', adjust='qfq') "
+            "ORDER BY trade_date;"
+        ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[0][1] < 0.0)
+        self.assertTrue(rows[0][2] < 0.0)
+        self.assertEqual(rows[0][3], "qfq")
+
+    def test_invalid_adjust_values_rejected_zero_network(self):
+        """Invalid and NULL adjust values fail during bind listing allowed values with zero requests."""
+        con = self.get_connection()
+        invalid_adjusts = ["QFQ", "HFQ", "NONE", "adjusted", "", "unknown"]
+        for bad_adj in invalid_adjusts:
+            with self.subTest(adjust=bad_adj):
+                with self.assertRaises(Exception) as ctx:
+                    con.execute(
+                        f"SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='{bad_adj}');"
+                    ).fetchall()
+                msg = str(ctx.exception)
+                self.assertIn("DUCKAKI_INVALID_ARGUMENT", msg)
+                for allowed in ("none", "qfq", "hfq"):
+                    self.assertIn(allowed, msg)
+        with self.subTest(adjust=None):
+            with self.assertRaises(Exception) as ctx:
+                con.execute(
+                    "SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust=NULL);"
+                ).fetchall()
+            msg = str(ctx.exception)
+            self.assertIn("DUCKAKI_INVALID_ARGUMENT", msg)
+            for allowed in ("none", "qfq", "hfq"):
+                self.assertIn(allowed, msg)
+        self.assertEqual(self.server.request_count, 0)
+
+
+class TestUserStory4StockList(TestDuckAkiBase):
+    """User Story 4: Stock listing multi-page pagination and segment validation."""
+
+    def test_stock_list_multi_page_paging_and_symbol_filtering(self):
+        """Multi-page clist fetch collects listings, filters non-stock segments, and preserves names."""
+        fixture = json.loads((FIXTURES_DIR / "stock_list_pages.json").read_text(encoding="utf-8"))
+        self.server.response_mode = "clist"
+        self.server.custom_body = fixture["multi_page_success"]
+
+        con = self.get_connection()
+        rows = con.execute(
+            "SELECT symbol, name, exchange, source, fetched_at FROM aki_stock_list(source='eastmoney') ORDER BY symbol;"
+        ).fetchall()
+
+        # 102 total items across 2 pages: 810001 (bond) and 832317 (deprecated BJ) filtered out -> 100 stock items remain
+        self.assertEqual(len(rows), 100)
+        symbols = [r[0] for r in rows]
+        self.assertIn("bj920992", symbols)
+        self.assertIn("sh600519", symbols)
+        self.assertIn("sh688981", symbols)
+        self.assertIn("sz300750", symbols)
+        self.assertIn("sz000001", symbols)
+        self.assertNotIn("sz810001", symbols)
+        self.assertNotIn("bj832317", symbols)
+        names = {r[0]: r[1] for r in rows}
+        self.assertEqual(names["bj920992"], "*ST广道")    # name with special prefix preserved
+        exchanges = {r[0]: r[2] for r in rows}
+        self.assertEqual(exchanges["sh600519"], "sh")
+        self.assertEqual(exchanges["sz000001"], "sz")
+        self.assertEqual(exchanges["bj920992"], "bj")
+        self.assertEqual(self.server.request_count, 2)
+
+    def test_stock_list_crosses_vector_batch_boundary(self):
+        """A 2,100-row list is emitted across DuckDB's 2,048-row vector boundary."""
+        segments = [
+            ("sz", "000"), ("sz", "001"), ("sz", "002"), ("sz", "003"),
+            ("sz", "300"), ("sz", "301"), ("sz", "302"),
+            ("sh", "600"), ("sh", "601"), ("sh", "603"), ("sh", "605"),
+            ("sh", "688"), ("sh", "689"), ("bj", "920"),
+        ]
+        counts = {segment: 0 for segment in segments}
+        rows = []
+        for index in range(2100):
+            exchange, prefix = segments[index % len(segments)]
+            counts[(exchange, prefix)] += 1
+            suffix = counts[(exchange, prefix)]
+            rows.append({
+                "f12": f"{prefix}{suffix:03d}",
+                "f13": 1 if exchange == "sh" else 0,
+                "f14": f"样例股票{index:04d}",
+            })
+        pages = [
+            {
+                "rc": 0,
+                "data": {"total": len(rows), "diff": rows[start:start + 100]},
+            }
+            for start in range(0, len(rows), 100)
+        ]
+        self.server.response_mode = "clist"
+        self.server.custom_body = pages
+
+        con = self.get_connection()
+        result = con.execute(
+            "SELECT count(*), count(DISTINCT symbol), min(symbol), max(symbol) "
+            "FROM aki_stock_list(source='eastmoney');"
+        ).fetchone()
+        self.assertEqual(result[0], 2100)
+        self.assertEqual(result[1], 2100)
+        self.assertEqual(self.server.request_count, 21)
+
+    def test_stock_list_total_mismatch_fails(self):
+        """If source total changes between pages, batch fails with DUCKAKI_SOURCE_DATA."""
+        fixture = json.loads((FIXTURES_DIR / "stock_list_pages.json").read_text(encoding="utf-8"))
+        self.server.response_mode = "clist"
+        self.server.custom_body = fixture["total_mismatch"]
+
+        con = self.get_connection()
+        with self.assertRaises(Exception) as ctx:
+            con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+        self.assertIn("DUCKAKI_SOURCE_DATA", str(ctx.exception))
+
+    def test_stock_list_duplicate_symbol_fails(self):
+        """Duplicate symbols across pages raise DUCKAKI_SOURCE_DATA."""
+        fixture = json.loads((FIXTURES_DIR / "stock_list_pages.json").read_text(encoding="utf-8"))
+        self.server.response_mode = "clist"
+        self.server.custom_body = fixture["duplicate_keys"]
+
+        con = self.get_connection()
+        with self.assertRaises(Exception) as ctx:
+            con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+        self.assertIn("DUCKAKI_SOURCE_DATA", str(ctx.exception))
+
+    def test_stock_list_external_access_disabled(self):
+        """External access disabled blocks DESCRIBE and SELECT for stock_daily and stock_list during bind with 0 requests."""
+        con = self.get_connection()
+        con.execute("SET enable_external_access=false;")
+        for sql in (
+            "DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');",
+            "DESCRIBE SELECT * FROM aki_stock_list(source='eastmoney');",
+            "SELECT * FROM aki_stock_list(source='eastmoney');",
+        ):
+            with self.subTest(sql=sql):
+                with self.assertRaises(Exception) as ctx:
+                    con.execute(sql).fetchall()
+                self.assertIn("DUCKAKI_EXTERNAL_ACCESS_DISABLED", str(ctx.exception))
+        self.assertEqual(self.server.request_count, 0)
+
+    def test_stock_list_zero_total_fails(self):
+        """A clist response with total=0 fails with DUCKAKI_SOURCE_DATA."""
+        self.server.response_mode = "clist"
+        self.server.custom_body = [{"rc": 0, "data": {"total": 0, "diff": []}}]
+
+        con = self.get_connection()
+        with self.assertRaises(Exception) as ctx:
+            con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+        self.assertIn("DUCKAKI_SOURCE_DATA", str(ctx.exception))
+        self.assertEqual(self.server.request_count, 1)
+
+    def test_stock_list_record_and_page_limit_exceeded(self):
+        """A clist total exceeding MAX_LIST_RECORDS (10000) / MAX_LIST_PAGES (100) fails immediately."""
+        self.server.response_mode = "clist"
+        self.server.custom_body = [{"rc": 0, "data": {"total": 10001, "diff": []}}]
+
+        con = self.get_connection()
+        with self.assertRaises(Exception) as ctx:
+            con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+        self.assertIn("DUCKAKI_LIMIT_EXCEEDED", str(ctx.exception))
+        self.assertEqual(self.server.request_count, 1)
+
+    def test_stock_list_page_body_limit_exceeded(self):
+        """A single clist page exceeding 64 KiB fails with DUCKAKI_LIMIT_EXCEEDED."""
+        self.server.response_mode = "clist"
+        self.server.custom_body = [
+            {"__status__": 200, "__raw__": "x" * (64 * 1024 + 128)}
+        ]
+
+        con = self.get_connection()
+        with self.assertRaises(Exception) as ctx:
+            con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+        self.assertIn("DUCKAKI_LIMIT_EXCEEDED", str(ctx.exception))
+        self.assertEqual(self.server.request_count, 1)
+
+    def test_stock_list_mid_pagination_http_429_fails_whole_batch(self):
+        """An HTTP 429 on page 2 aborts the entire stock list without returning partial rows."""
+        fixture = json.loads((FIXTURES_DIR / "stock_list_pages.json").read_text(encoding="utf-8"))
+        self.server.response_mode = "clist"
+        self.server.custom_body = [
+            fixture["multi_page_success"][0],
+            {"__status__": 429, "__raw__": "Too Many Requests"},
+        ]
+
+        con = self.get_connection()
+        with self.assertRaises(Exception) as ctx:
+            con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+        self.assertIn("DUCKAKI_SOURCE_ACCESS", str(ctx.exception))
+        self.assertEqual(self.server.request_count, 2)
+
+    def test_stock_list_timeout_between_pages(self):
+        """Stock list batch deadline fires between pages and returns DUCKAKI_SOURCE_ACCESS."""
+        fixture = json.loads((FIXTURES_DIR / "stock_list_pages.json").read_text(encoding="utf-8"))
+        self.server.response_mode = "clist"
+        self.server.custom_body = [
+            {
+                "__status__": 200,
+                "__delay_s__": 0.25,
+                "__body__": fixture["multi_page_success"][0],
+            },
+            fixture["multi_page_success"][1],
+        ]
+
+        previous_timeout = os.environ.get("DUCKAKI_TEST_TIMEOUT_MS")
+        os.environ["DUCKAKI_TEST_TIMEOUT_MS"] = "200"
+        try:
+            con = self.get_connection()
+            with self.assertRaises(Exception) as ctx:
+                con.execute("SELECT * FROM aki_stock_list(source='eastmoney');").fetchall()
+            self.assertIn("DUCKAKI_SOURCE_ACCESS", str(ctx.exception))
+        finally:
+            if previous_timeout is None:
+                os.environ.pop("DUCKAKI_TEST_TIMEOUT_MS", None)
+            else:
+                os.environ["DUCKAKI_TEST_TIMEOUT_MS"] = previous_timeout
 
 
 if __name__ == "__main__":

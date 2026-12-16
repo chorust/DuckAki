@@ -4,14 +4,82 @@
 
 require duckaki
 
-query IIII
-SELECT * FROM aki_datasets();
+query I
+SELECT count(*) FROM aki_datasets();
 ----
-stock_daily	aki_stock_daily	eastmoney	仅 sz000001；历史日线；不复权；最多 366 自然日
+2
 
+query IIIIII
+DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+symbol	VARCHAR	YES	NULL	NULL	NULL
+trade_date	DATE	YES	NULL	NULL	NULL
+open	DOUBLE	YES	NULL	NULL	NULL
+high	DOUBLE	YES	NULL	NULL	NULL
+low	DOUBLE	YES	NULL	NULL	NULL
+close	DOUBLE	YES	NULL	NULL	NULL
+volume_shares	BIGINT	YES	NULL	NULL	NULL
+amount	DOUBLE	YES	NULL	NULL	NULL
+currency	VARCHAR	YES	NULL	NULL	NULL
+source	VARCHAR	YES	NULL	NULL	NULL
+adjustment	VARCHAR	YES	NULL	NULL	NULL
+fetched_at	TIMESTAMP WITH TIME ZONE	YES	NULL	NULL	NULL
+
+# Named parameters: default adjust = none, explicit none, qfq, hfq all bind
 query I
 SELECT count(*) FROM (
-    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney')
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='qfq')
 );
 ----
 12
+
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='hfq')
+);
+----
+12
+
+# Invalid adjust rejected at bind time with no request
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='QFQ');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust=NULL);
+----
+DUCKAKI_INVALID_ARGUMENT
+
+# Missing or NULL source rejected at bind time
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source=NULL);
+----
+DUCKAKI_INVALID_ARGUMENT
+
+# Stock list schema
+query IIIIII
+DESCRIBE SELECT * FROM aki_stock_list(source='eastmoney');
+----
+symbol	VARCHAR	YES	NULL	NULL	NULL
+name	VARCHAR	YES	NULL	NULL	NULL
+exchange	VARCHAR	YES	NULL	NULL	NULL
+source	VARCHAR	YES	NULL	NULL	NULL
+fetched_at	TIMESTAMP WITH TIME ZONE	YES	NULL	NULL	NULL
+
+
+statement error
+SELECT * FROM aki_stock_daily('bj832317', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+

@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "versions": [
+    "v1.5.4",
+    "v1.5.5",
+    "v1.5.6",
+    "v2.0.0"
+  ],
+  "platforms": [
+    {
+      "platform": "linux_amd64",
+      "runner": "ubuntu-24.04",
+      "container": "quay.io/pypa/manylinux_2_28_x86_64"
+    },
+    {
+      "platform": "linux_arm64",
+      "runner": "ubuntu-24.04-arm",
+      "container": "quay.io/pypa/manylinux_2_28_aarch64"
+    },
+    {
+      "platform": "osx_amd64",
+      "runner": "macos-15-intel",
+      "container": null
+    },
+    {
+      "platform": "osx_arm64",
+      "runner": "macos-15",
+      "container": null
+    }
+  ],
+  "crate_versions": {
+    "v1.5.4": "1.10504.0",
+    "v1.5.5": "1.10505.0",
+    "v1.5.6": "1.10506.1",
+    "v2.0.0": "duckdb-neo=0.20000.0,duckdb-loadable-macros=1.20000.0"
+  },
+  "runtimes": [
+    {
+      "duckdb_version": "v1.5.4",
+      "platform": "linux_amd64",
+      "crate_version": "1.10504.0",
+      "runner": "ubuntu-24.04",
+      "container": "quay.io/pypa/manylinux_2_28_x86_64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.4/duckdb_cli-linux-amd64.zip",
+      "cli_sha256": "1f2fa724fb054b3dbe1a9cbd13de5b76997d850e7087ec762ba88db04e0180cf",
+      "cli_binary_sha256": "c478c0f49f6755100d55dee32de485c0f00f3729b40b62658a83b0666b684707",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.4",
+      "platform": "linux_arm64",
+      "crate_version": "1.10504.0",
+      "runner": "ubuntu-24.04-arm",
+      "container": "quay.io/pypa/manylinux_2_28_aarch64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.4/duckdb_cli-linux-arm64.zip",
+      "cli_sha256": "377f03fb9f17ab5a78f28f829cbfcb5333da8ab3c2d0788f27694f81df77ed29",
+      "cli_binary_sha256": "513b573b5ad3a94ad2c0668b1ccefb5f281b6f7aa2a5e2ff057825473848e69a",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.4",
+      "platform": "osx_amd64",
+      "crate_version": "1.10504.0",
+      "runner": "macos-15-intel",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.4/duckdb_cli-osx-amd64.zip",
+      "cli_sha256": "36e35ae59f417fb0b7e6c5e0b962f887e2b73ad52efc694b76e71fc57bd35b0a",
+      "cli_binary_sha256": "856bc9392dedb612c45ea305ad630fa7a0baf5d4b41ad99de3f151af339cf8fe",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.4",
+      "platform": "osx_arm64",
+      "crate_version": "1.10504.0",
+      "runner": "macos-15",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.4/duckdb_cli-osx-arm64.zip",
+      "cli_sha256": "d6c35195683fd1378e5624b01ca390069d399f8341c38986b7e3dfa0b3470d10",
+      "cli_binary_sha256": "6c5abaff49f07ba3f6b2e41ed1adf338d10fcb2d98777331b285cc97938fb00a",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.5",
+      "platform": "linux_amd64",
+      "crate_version": "1.10505.0",
+      "runner": "ubuntu-24.04",
+      "container": "quay.io/pypa/manylinux_2_28_x86_64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-linux-amd64.zip",
+      "cli_sha256": "08c0ca117111fcede14239d0093792352befdc174218c344d232c13279643d05",
+      "cli_binary_sha256": "3d33b1df037cb049155c393778df7853fafb23e9d49d7c9cacdde4dd67155788",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.5",
+      "platform": "linux_arm64",
+      "crate_version": "1.10505.0",
+      "runner": "ubuntu-24.04-arm",
+      "container": "quay.io/pypa/manylinux_2_28_aarch64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-linux-arm64.zip",
+      "cli_sha256": "02163197027a42149147364d31fa67cac82108517a4be43304a1cc226eaef07a",
+      "cli_binary_sha256": "9882c99a9804407de82c0edb1816d7667733d37d771a98eb23ad5f6a8d37acb1",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.5",
+      "platform": "osx_amd64",
+      "crate_version": "1.10505.0",
+      "runner": "macos-15-intel",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-osx-amd64.zip",
+      "cli_sha256": "47cbda17c5d4643a58833617dfae649a6a8722d7e54435a08161b98ac1c4e832",
+      "cli_binary_sha256": "b5f6e002e2bf316534a3b79f81f07b0faf3f7b88c444d613b515d7346c772735",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.5",
+      "platform": "osx_arm64",
+      "crate_version": "1.10505.0",
+      "runner": "macos-15",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-osx-arm64.zip",
+      "cli_sha256": "da5177b8869c4ed8c65d514fb47a8ed0f6fa7427f103304932d5e83851e46abd",
+      "cli_binary_sha256": "d0610710dd30667aa6c76709299b6822e55dc9199803350aa2e1b06e3346943b",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.6",
+      "platform": "linux_amd64",
+      "crate_version": "1.10506.1",
+      "runner": "ubuntu-24.04",
+      "container": "quay.io/pypa/manylinux_2_28_x86_64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-linux-amd64.zip",
+      "cli_sha256": "6e89deac1ebbc36eed0291caf8b567b030c7b86ac35998f71854e22b3c5d5e2f",
+      "cli_binary_sha256": "61238cfbe9dfeaad4bcfcd8a48f6f7123dae2e9603aaadb1f77a4217aeb8980c",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.6",
+      "platform": "linux_arm64",
+      "crate_version": "1.10506.1",
+      "runner": "ubuntu-24.04-arm",
+      "container": "quay.io/pypa/manylinux_2_28_aarch64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-linux-arm64.zip",
+      "cli_sha256": "c544e92c9b7c31fc53c2139802cabd8e2d1b2b3e3f933117f31611239c1402db",
+      "cli_binary_sha256": "c0ac0b79e243ee312b3af29c34ac0b94e518aa44c4345036d5d96c1c042c9d48",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.6",
+      "platform": "osx_amd64",
+      "crate_version": "1.10506.1",
+      "runner": "macos-15-intel",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-osx-amd64.zip",
+      "cli_sha256": "ae74c8cd74304bde1d92d941aca37bc72084ee8daa5660913819d8a9e9d29331",
+      "cli_binary_sha256": "ad4eda7e81a9f3c2de218c00232dc08a78b819c1c98c0d6d847cf1b42e76c6e8",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v1.5.6",
+      "platform": "osx_arm64",
+      "crate_version": "1.10506.1",
+      "runner": "macos-15",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v1.5.6/duckdb_cli-osx-arm64.zip",
+      "cli_sha256": "8e0f6825653f8d057922e6147db920bebf072cb41f4b041fd35521c18d7d126e",
+      "cli_binary_sha256": "7d15b2aaf6be05212ada5f99fe79e0b83e63b7ed91e7e422c0b925278e9e0c39",
+      "cli_archive_type": "zip"
+    },
+    {
+      "duckdb_version": "v2.0.0",
+      "platform": "linux_amd64",
+      "crate_version": "duckdb-neo=0.20000.0,duckdb-loadable-macros=1.20000.0",
+      "runner": "ubuntu-24.04",
+      "container": "quay.io/pypa/manylinux_2_28_x86_64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-linux-amd64.tar.gz",
+      "cli_sha256": "c6507206baf7793c6013dbd82368469a45f20dc0e17a6f92f204602f652ed2bc",
+      "cli_binary_sha256": "c41f957db5645d545a9caef430994cf262d24fad9297fef70c691395aadb43fb",
+      "cli_archive_type": "tar.gz"
+    },
+    {
+      "duckdb_version": "v2.0.0",
+      "platform": "linux_arm64",
+      "crate_version": "duckdb-neo=0.20000.0,duckdb-loadable-macros=1.20000.0",
+      "runner": "ubuntu-24.04-arm",
+      "container": "quay.io/pypa/manylinux_2_28_aarch64",
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-linux-arm64.tar.gz",
+      "cli_sha256": "859e1875d2a9515fbb4bf8871061437a14af82320da68c753f094c4b776348fe",
+      "cli_binary_sha256": "f4c681bcf41a5c43dcf9a354703fe5bded9e2265282d1915d6d99637cd1e1f29",
+      "cli_archive_type": "tar.gz"
+    },
+    {
+      "duckdb_version": "v2.0.0",
+      "platform": "osx_amd64",
+      "crate_version": "duckdb-neo=0.20000.0,duckdb-loadable-macros=1.20000.0",
+      "runner": "macos-15-intel",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-osx-amd64.tar.gz",
+      "cli_sha256": "fbc7013ba09d117396dabf16783281c2add47fc01cdac4855464a03526dc96ee",
+      "cli_binary_sha256": "3abb2f746efe011979290d40448b8ac011b7fd7c55094ac00e7beeb8482c5ac0",
+      "cli_archive_type": "tar.gz"
+    },
+    {
+      "duckdb_version": "v2.0.0",
+      "platform": "osx_arm64",
+      "crate_version": "duckdb-neo=0.20000.0,duckdb-loadable-macros=1.20000.0",
+      "runner": "macos-15",
+      "container": null,
+      "cli_url": "https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-osx-arm64.tar.gz",
+      "cli_sha256": "188a36fe8883ef52e69165a0cbb6031ef679c8e6c448a1ce22951964149b7f96",
+      "cli_binary_sha256": "432e9c8012d0259e7c4630fa2136bf59fb832769ca7e0f6e374b8af2d2cebed9",
+      "cli_archive_type": "tar.gz"
+    }
+  ]
+}

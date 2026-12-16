@@ -1,107 +1,34 @@
-# G2 Gate Validation Report: Real Source Verification (Eastmoney sz000001)
+# G2 Source Validation Status
 
-## Verification Environment
-- **Date**: 2026-10-21
-- **Platform**: Darwin arm64 (macOS 15.x / Darwin 25.6.0)
-- **Rust Toolchain**: 1.92.0 (`rust-toolchain.toml`)
-- **DuckDB CLI**: `v1.5.5 (Variegata) d8cdaa33fd`
-- **HTTP/TLS Engine**: `ureq = "=3.4.2"` with Rustls (strict certificate verification, TLS 1.2/1.3)
-- **Target Endpoint**: `https://push2his.eastmoney.com/api/qt/stock/kline/get`
-- **Target Security**: `sz000001` (Ping An Bank Co., Ltd. / 平安银行)
-- **Query Parameters**: `secid=0.000001`, `klt=101` (daily), `fqt=0` (unadjusted), `fields1=f1..f6`, `fields2=f51..f61,f116`
+**Status: partial; not a complete live-source acceptance.** This report separates the point-in-time source observations recorded in `specs/002-adjust-datasets-release/research.md` from the synthetic fixtures used by offline regressions.
 
----
+## Verification environment
 
-## 1. Rust Native HTTPS Source Verification
+- Research observations in the Spec 002 note were collected on 2026-10-23. The note says the raw responses were not retained in the repository.
+- During this implementation pass, a direct Eastmoney ETF K-line request for `secid=1.510300`, `2024-10-08`, `fqt=0` returned `curl: (52) Empty reply from server` on 2026-12-15. No current live ETF or index response was obtained.
+- Stock daily adjustment and stock-list fixtures are offline test inputs, not live-source evidence.
 
-Current explicit live run after the volume-parser, response-validation, timeout, header-mapping, and timestamp repairs:
+## Stock daily adjustments
 
-```console
-$ cargo test --locked --lib test_live_g2_eastmoney_source_verification -- --ignored --nocapture
-running 1 test
-test eastmoney::tests::test_live_g2_eastmoney_source_verification ... ok
+The 2026-10-23 research note records these source observations for `sz000001` on the 2024-06-14 ex-dividend date:
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 1.12s
-```
+- Eastmoney `fqt=0`, `fqt=1`, and `fqt=2` returned the same response envelope fields.
+- OHLC and derived price fields differed by adjustment; volume, amount, and turnover-rate fields were byte-identical across the three responses according to the recorded SHA-1 comparison.
+- The raw response bodies and the compared SHA-1 values were not preserved, so this repository cannot independently reproduce those exact live values.
+- The note also records negative historical `qfq` prices and Eastmoney's `fqt=0/1/2` mapping. These observations are point-in-time research, not a live check from this implementation pass.
 
-Run date: 2026-10-21 (Asia/Shanghai). The test cleared `DUCKAKI_TEST_ENDPOINT` and used production HTTPS for one-day, weekend, and full-year requests.
+The offline regression checks the parser mapping, `adjustment` output, negative finite prices, and volume/amount invariance using synthetic response fixtures. It does not establish current Eastmoney availability or validate the fixture rows as market data.
 
-### Verified Scenarios
-1. **Single Day (`2024-01-05` to `2024-01-05`)**: The Rust HTTPS test returned exactly one record for the requested date; OHLC values were positive, volume and amount were present, and currency/source/adjustment matched `CNY`/`eastmoney`/`none`.
-2. **Known Weekend (`2024-01-06` to `2024-01-07`)**: The Rust HTTPS test returned zero records for the valid empty array.
-3. **Full Year 2024 (`2024-01-01` to `2024-12-31`)**: The Rust HTTPS test passed its 240–245 record bound; the release CLI run returned exactly 242 rows, from `2024-01-02` through `2024-12-31`.
+## Stock list pagination
 
----
+The 2026-10-23 research note records a live Eastmoney clist sample with `total=5925`, 60 pages at 100 rows per page, 5,925 unique codes, and a final page of 25 rows. It also records observed non-stock rows, deprecated codes, delisted names, and names containing full-width characters or embedded spaces. Raw page bodies were not retained.
 
-## 2. DuckDB CLI Native Extension Smoke Test
+The offline regression uses synthetic pages to check pagination, total consistency, filtering, name preservation, and output across the 2,048-row DuckDB vector boundary. The live page count and source examples remain historical observations from the research note.
 
-The corrected live entry was executed with the ordinary release artifact. DuckDB `-cmd` loads it by absolute path before consuming `tests/live/smoke.sql`; output files were isolated in a temporary working directory.
+## Withdrawn ETF/index scope
 
-```sh
-mkdir -p /tmp/duckaki-validation
-smoke_dir="$(mktemp -d /tmp/duckaki-validation/live.XXXXXX)"
-duckdb -unsigned -bail \
-  -cmd "LOAD '$PWD/build/release/extension/duckaki/duckaki.duckdb_extension';" \
-  "$smoke_dir/live.duckdb" < tests/live/smoke.sql
-```
+At the user's direction, ETF and index daily data were removed from the product scope because Eastmoney historical `f56/f57` raw field evidence could not be obtained. No ETF/index field mapping, volume conversion, or code-range coverage was verified, and this scope did not pass G2. The official SSE protocol, observed SSE reference rows, and Eastmoney research history remain linked in [`specs/002-adjust-datasets-release/research.md`](../../specs/002-adjust-datasets-release/research.md) as research evidence only. Current product support is dataset discovery, stock daily, and stock list.
 
-Current release CLI run on 2026-10-21 (Asia/Shanghai) completed in 0.481 s: 242 rows for 2024-01-01–2024-12-31, boundaries 2024-01-02–2024-12-31, and zero weekend rows for 2024-01-06–2024-01-07. The observed 2024-01-05 row had close 9.27, volume 199162200 shares, amount CNY 1852659692.14, `source='eastmoney'`, and `adjustment='none'`; batch `fetched_at` was `2026-10-21 17:00:12.141012+08`.
+## Current regression coverage
 
-The current run produced 12 monthly groups and read 242 rows from Parquet. After the live CLI exited, a new CLI session with external access disabled read 242 persistent-table rows (2024-01-02–2024-12-31); a separate CLI session without DuckAki read 242 Parquet rows. Release artifact SHA-256: `d193c618720da5283db0d1494df53299430e46f287f6e6c9c92ff14306c40672`. No `HEAD` commit was available; the artifact was built from the current uncommitted workspace.
-
-### Earlier CLI Output (recorded at 15:23; superseded by the current run summary above)
-
-#### 1. Capability Discovery (`aki_datasets()`)
-```text
-┌─────────────┬─────────────────┬───────────┬────────────────────────────────────────────────┐
-│   dataset   │  function_name  │  source   │                  description                   │
-│   varchar   │     varchar     │  varchar  │                    varchar                     │
-├─────────────┼─────────────────┼───────────┼────────────────────────────────────────────────┤
-│ stock_daily │ aki_stock_daily │ eastmoney │ 仅 sz000001；历史日线；不复权；最多 366 自然日 │
-└─────────────┴─────────────────┴───────────┴────────────────────────────────────────────────┘
-```
-
-#### 2. Single Trading Day (`2024-01-05`)
-```text
-┌──────────┬────────────┬────────┬────────┬────────┬────────┬───────────────┬───────────────┬──────────┬───────────┬────────────┬───────────────────────────────┐
-│  symbol  │ trade_date │  open  │  high  │  low   │ close  │ volume_shares │    amount     │ currency │  source   │ adjustment │          fetched_at           │
-│ varchar  │    date    │ double │ double │ double │ double │     int64     │    double     │ varchar  │  varchar  │  varchar   │   timestamp with time zone    │
-├──────────┼────────────┼────────┼────────┼────────┼────────┼───────────────┼───────────────┼──────────┼───────────┼────────────┼───────────────────────────────┤
-│ sz000001 │ 2024-01-05 │    9.1 │   9.44 │   9.07 │   9.27 │     199162200 │ 1852659692.14 │ CNY      │ eastmoney │ none       │ 2026-10-21 15:23:33.853459+08 │
-└──────────┴────────────┴────────┴────────┴────────┴────────┴───────────────┴───────────────┴──────────┴───────────┴────────────┴───────────────────────────────┘
-```
-
-#### 3. Weekend Filter Verification (`2024-01-06` to `2024-01-07`)
-```text
-┌──────────────┐
-│ weekend_rows │
-│    int64     │
-├──────────────┤
-│            0 │
-└──────────────┘
-```
-
-#### 4. Multi-Day Trading Window (`2024-01-01` to `2024-01-10`)
-```text
-┌──────────┬────────────┬────────┬────────┬────────┬────────┬───────────────┬───────────────┐
-│  symbol  │ trade_date │  open  │  high  │  low   │ close  │ volume_shares │    amount     │
-│ varchar  │    date    │ double │ double │ double │ double │     int64     │    double     │
-├──────────┼────────────┼────────┼────────┼────────┼────────┼───────────────┼───────────────┤
-│ sz000001 │ 2024-01-02 │   9.39 │   9.42 │   9.21 │   9.21 │     115836600 │ 1075742252.45 │
-│ sz000001 │ 2024-01-03 │   9.19 │   9.22 │   9.15 │    9.2 │      73361000 │  673673613.54 │
-│ sz000001 │ 2024-01-04 │   9.19 │   9.19 │   9.08 │   9.11 │      86419400 │  787470082.37 │
-│ sz000001 │ 2024-01-05 │    9.1 │   9.44 │   9.07 │   9.27 │     199162200 │ 1852659692.14 │
-│ sz000001 │ 2024-01-08 │   9.23 │    9.3 │   9.11 │   9.15 │     112115600 │ 1029006548.73 │
-│ sz000001 │ 2024-01-09 │   9.16 │   9.19 │   9.09 │   9.18 │      76619400 │   700375720.2 │
-│ sz000001 │ 2024-01-10 │   9.16 │   9.19 │   9.09 │   9.09 │      85862100 │  783771150.01 │
-└──────────┴────────────┴────────┴────────┴────────┴────────┴───────────────┴───────────────┘
-```
-
----
-
-## 3. Boundary & Protection Audits
-- **Headers bounded**: Response headers verified $< 32\text{ KiB}$.
-- **Body bounded**: Full year response size verified $< 64\text{ KiB}$ (well within $1\text{ MiB}$).
-- **Single HTTP Request**: No application-level retries or pagination loops.
-- **TLS verification**: Strict platform CA bundle via Rustls; MITM or plaintext rejected.
-- **G2 Verification Conclusion**: G2 passed on the current explicit Rust source checks and release CLI full-year smoke. The corrected command preloads the extension with an absolute path; no long-term source availability is implied.
+`make test_offline` exercises the four DuckDB versions with offline fixtures on macOS arm64. It checks parser and SQL contracts without contacting Eastmoney. A successful offline run is not a G2 live-source pass.
