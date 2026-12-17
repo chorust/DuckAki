@@ -13,11 +13,27 @@ DuckAki 是一个纯 Rust 编写的 DuckDB 原生 C API 扩展，支持在 DuckD
 - **原生扩展**：使用 Rust 和 DuckDB C API 实现，直接在 DuckDB 中运行。
 - **标准 SQL 表函数**：默认交付 `aki_datasets()`、`aki_stock_daily()`（12 列固定结构，支持 `none` / `qfq` / `hfq` 复权；腾讯是已核验的显式来源）、`aki_stock_list()` 与 `aki_stock_block_trades()`。
 - **宿主安全边界**：Bind 阶段零网络请求；`SET enable_external_access=false` 会阻断所有联网函数（`aki_datasets()` 保持离线可用）；执行阶段复检访问策略，回调 panic 与错误隔离，返回明确错误码（`DUCKAKI_*`）。
-- **多版本与多平台发布**：[GitHub Releases](https://github.com/chorust/DuckAki/releases) 提供 **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64、macOS Intel / Apple Silicon** 共 16 组预编译产物。
+- **社区扩展目录与多版本发布**：已收录进 DuckDB 社区扩展仓库（[community-extensions#3992](https://github.com/duckdb/community-extensions/pull/3992)），`INSTALL duckaki FROM community` 即可安装社区 CI 签名构建；[GitHub Releases](https://github.com/chorust/DuckAki/releases) 另提供 **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64、macOS Intel / Apple Silicon** 共 16 组预编译产物。
 
 > **范围与验证说明**：默认交付包含 `aki_datasets()`、东方财富与腾讯日线、`aki_stock_list()` 和沪深 A 股大宗交易。大宗交易逐笔已与交易所披露对照；Eastmoney 同一报表中的 `PREMIUM_RATIO` 原始 JSON `null` 已核实。该缺失样本属于 REIT，不属于函数支持的股票代码段；全历史扫描中 335,496 条受支持股票记录没有可空字段缺失值。解析器对 `null` 的处理通过离线回归。ETF 与指数功能已移出产品范围（Eastmoney 历史 `f56/f57` 原始字段证据未核验，详见[研究笔记](specs/002-adjust-datasets-release/research.md)）。完整接口契约见[接口与数据合同](docs/spec.md)，验证记录见[验收报告](docs/validation/acceptance.md)与[G2 来源记录](docs/validation/g2-source.md)。
 
 ## Install
+
+两种安装方式：DuckDB v1.5.6 / v2.0.1 上用社区扩展仓库最简单（社区 CI 签名构建，一条 `INSTALL`）；需要腾讯日线、个股大宗交易（v0.3.0），或本机 DuckDB 为 v1.5.4 / v1.5.5 / v2.0.0 时，改用 GitHub Release。
+
+### Community extension
+
+社区构建由 DuckDB 社区 CI 从固定源码提交构建并签名，覆盖 **DuckDB v1.5.6（Variegata）/ v2.0.1（Cyanoptera）** × **Linux glibc x86_64 / ARM64、macOS Intel / Apple Silicon**，不需要 `-unsigned`（[社区目录页面](https://duckdb.org/community_extensions/extensions/duckaki)）：
+
+```sql
+INSTALL duckaki FROM community;
+LOAD duckaki;
+SELECT * FROM aki_datasets();
+```
+
+`INSTALL` 的结果缓存在本机扩展目录，后续会话只需 `LOAD duckaki;`。DuckDB 不会自动安装或加载社区扩展，跳过 `INSTALL` / `LOAD` 直接调用会报函数不存在。社区构建更新后，用 `FORCE INSTALL duckaki FROM community;` 重新拉取。
+
+社区构建当前固定在源码提交 `811dd6d`（`duckdb_extensions()` 的 `extension_version` 显示为 `811dd6d`），只包含 `aki_datasets()`、东方财富 `aki_stock_daily()` 和 `aki_stock_list()`；腾讯日线与 `aki_stock_block_trades()`（v0.3.0）尚未进入社区构建。
 
 ### GitHub Release
 
@@ -108,6 +124,8 @@ ORDER BY trade_date ASC;
 ```
 
 ### 腾讯日线与个股大宗交易
+
+两者在 v0.3.0 引入；社区构建当前固定在 `811dd6d`，不含这两个函数，需要从 [GitHub Release](#github-release) 安装。
 
 腾讯日线与个股大宗交易均已通过来源核验并由默认构建开放。个股大宗交易逐笔记录已与交易所披露对照；同一报表的 `PREMIUM_RATIO: null` 已在 REIT 样本上核实，全历史扫描中受支持股票未观察到可空字段缺失值，详见 [G2 来源记录](docs/validation/g2-source.md#additional-all-market-nullable-scans-2026-12-16)。
 

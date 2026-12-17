@@ -81,6 +81,6 @@ C Extension API 的兼容边界按固定版本和验证结果记录，既不套�
 
 ## 发布与许可
 
-先发布有证据支持的版本/平台组合。进入 DuckDB 社区目录仍是待验证目标；Rust 模板 README 对社区集成的说明尚未提供“DuckAki 已可发布”的保证，需另外核对现行流程。[Rust 模板](https://github.com/duckdb/extension-template-rs)、[社区扩展开发说明](https://duckdb.org/community_extensions/development)
+先发布有证据支持的版本/平台组合。DuckAki 已进入 DuckDB 社区目录：[community-extensions#3992](https://github.com/duckdb/community-extensions/pull/3992) 合并后，社区 CI 为 DuckDB v1.5.6 / v2.0.1 的 linux_amd64、linux_arm64、osx_amd64、osx_arm64 构建并签名分发，`INSTALL duckaki FROM community` 可用。社区构建由 descriptor 的 `ref`（Cyanoptera）与 `variegata` 固定源码提交，当前为 `811dd6d`；新版本需更新 descriptor 并重新合并。[Rust 模板](https://github.com/duckdb/extension-template-rs)、[社区扩展开发说明](https://duckdb.org/community_extensions/development)
 
 项目许可证已确定为 Apache-2.0，见根目录 [LICENSE](../LICENSE)。上游代码复用许可（MIT）与客户端直接获取的上游数据访问条件分别记录在 [G4 清单](validation/distribution.md)。具体阶段与退出条件见 [Roadmap](roadmap.md)。

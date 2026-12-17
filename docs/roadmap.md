@@ -16,6 +16,7 @@
   - [x] **宿主 panic 隔离兜底**：V1/V2 表函数回调捕获 unwind 并转为脱敏 `DUCKAKI_INTERNAL`；测试注入确认同一连接可继续查询。
 - [x] **P5a (Feature 003 腾讯日线)**：量额、复权、代码段及边界已通过真实来源核验并默认开放。
 - [x] **P5b (Feature 003 个股大宗交易)**：逐笔成交与交易所披露已核对；同一来源报表的 `PREMIUM_RATIO` JSON null 表示已实证，默认交付开启。样本为函数不支持的 REIT 代码；支持股票样本未观察到可空值。
+- [x] **P6 社区目录发布**：[community-extensions#3992](https://github.com/duckdb/community-extensions/pull/3992) 已合并，社区 CI 为 DuckDB v1.5.6 / v2.0.1 × linux_amd64 / linux_arm64 / osx_amd64 / osx_arm64 构建并签名分发，`INSTALL duckaki FROM community` 可用。descriptor 固定源码提交 `811dd6d`，社区构建当前只含 `aki_datasets`、东方财富 `aki_stock_daily` 与 `aki_stock_list`。
 
 ## 核心接口边界
 
@@ -32,4 +33,4 @@
 |---|---|---|
 | 第二数据源接入 | 东方财富覆盖缺口或可靠性补充 | 保持现有数据模型一致性；无法对齐则建立独立数据集入口 |
 | 缓存与增量同步 | 用户有高频重复拉取或盘后批量拉取需求 | 增量分区写入、前复权历史修订处理、原子事务物化 |
-| 扩展发布至 DuckDB 社区目录 | 外部用户有 `INSTALL duckaki FROM community` 需求 | 准备 community 仓库 PR、descriptor 配置与跨平台 CI 对齐 |
+| 社区构建同步 v0.3.0 | 社区用户需要腾讯日线或个股大宗交易 | 更新 descriptor 的 `ref` / `variegata` 与 `version` 后重新提交 PR；当前社区构建的 `extension_version` 显示为提交哈希 `811dd6d` 而非 descriptor 版本 |

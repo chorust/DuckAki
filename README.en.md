@@ -13,11 +13,27 @@ DuckAki is a native DuckDB C API extension written in pure Rust for querying Chi
 - **Native extension** — Runs directly in DuckDB using Rust and the DuckDB C API.
 - **Standard SQL table functions**: The default delivery includes `aki_datasets()`, `aki_stock_daily()` (fixed 12-column schema with `none` / `qfq` / `hfq` adjustments; Tencent is a qualified explicit source), `aki_stock_list()`, and `aki_stock_block_trades()` for Shanghai/Shenzhen A-share stocks.
 - **Host safety boundaries**: Zero network requests during bind; `SET enable_external_access=false` blocks all networked functions (`aki_datasets()` remains available offline); access policy is re-checked at execution; callback panics and errors are isolated with explicit error codes (`DUCKAKI_*`).
-- **Multi-version, multi-platform releases**: [GitHub Releases](https://github.com/chorust/DuckAki/releases) provides 16 prebuilt artifacts covering **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64, macOS Intel / Apple Silicon**.
+- **Community extension and multi-version releases**: listed in the DuckDB community extension repository ([community-extensions#3992](https://github.com/duckdb/community-extensions/pull/3992)), so `INSTALL duckaki FROM community` installs the community-CI-signed build; [GitHub Releases](https://github.com/chorust/DuckAki/releases) additionally provides 16 prebuilt artifacts covering **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64, macOS Intel / Apple Silicon**.
 
 > **Scope & validation**: The default delivery includes `aki_datasets()`, Eastmoney and explicitly selected Tencent daily bars, `aki_stock_list()`, and individual block trades for supported Shanghai/Shenzhen A-share stocks. Trade rows matched exchange disclosures. A raw `PREMIUM_RATIO: null` was confirmed in the same Eastmoney report for a REIT outside the function’s stock-code range; a complete report scan found no missing nullable values among 335,496 supported stock rows. Offline regressions cover null-to-SQL-NULL handling. ETF and index functions were removed from product scope because raw Eastmoney historical `f56/f57` field evidence could not be verified (see [research notes](specs/002-adjust-datasets-release/research.md)). See [Interface & Data Contract](docs/spec.md), [G2 Source Record](docs/validation/g2-source.md), and [Acceptance Report](docs/validation/acceptance.md).
 
 ## Install
+
+Two installation paths: on DuckDB v1.5.6 / v2.0.1 the community repository is the simplest (signed by the DuckDB community CI, a single `INSTALL`); use a GitHub Release when you need Tencent daily bars or individual block trades (v0.3.0), or when your DuckDB is v1.5.4 / v1.5.5 / v2.0.0.
+
+### Community extension
+
+Community builds are produced and signed by the DuckDB community CI from a pinned source commit. They cover **DuckDB v1.5.6 (Variegata) / v2.0.1 (Cyanoptera)** × **Linux glibc x86_64 / ARM64, macOS Intel / Apple Silicon** and do not require `-unsigned` ([community listing](https://duckdb.org/community_extensions/extensions/duckaki)):
+
+```sql
+INSTALL duckaki FROM community;
+LOAD duckaki;
+SELECT * FROM aki_datasets();
+```
+
+`INSTALL` caches the extension in the local extension directory, so later sessions only need `LOAD duckaki;`. DuckDB does not autoinstall or autoload community extensions: calling the functions without `INSTALL` / `LOAD` fails with a missing-function error. After a new community build is published, pull it with `FORCE INSTALL duckaki FROM community;`.
+
+The community build is currently pinned to source commit `811dd6d` (`extension_version` in `duckdb_extensions()` reports `811dd6d`) and contains only `aki_datasets()`, the Eastmoney `aki_stock_daily()`, and `aki_stock_list()`. Tencent daily bars and `aki_stock_block_trades()` (v0.3.0) are not in the community build yet.
 
 ### GitHub Release
 
@@ -108,6 +124,8 @@ ORDER BY trade_date ASC;
 ```
 
 ### Tencent daily bars and individual block trades
+
+Both arrived in v0.3.0. The community build is currently pinned to `811dd6d` and does not include them, so install from the [GitHub Release](#github-release) instead.
 
 Tencent passed live-source qualification and is enabled as an explicit source in default builds. Individual block trades are also enabled by default. Their rows match exchange disclosures; a raw `PREMIUM_RATIO: null` was confirmed for a REIT from the same report, while a full historical scan found no missing nullable fields in supported stock rows. See the [source evidence](docs/validation/g2-source.md#additional-all-market-nullable-scans-2026-12-16).
 
