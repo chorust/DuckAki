@@ -58,16 +58,28 @@ TAG_PATTERN = re.compile(
     r"(-[0-9A-Za-z.-]+)?$",
     re.ASCII,
 )
-SUPPORTED_ENDPOINTS = {
-    "aki_stock_daily": (
+SUPPORTED_ENDPOINTS: dict[tuple[str, str, str], tuple[str, str]] = {
+    ("stock_daily", "aki_stock_daily", "eastmoney"): (
         "SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', "
         "DATE '2024-01-02', source='eastmoney');",
         "SELECT * FROM aki_stock_daily('INVALID', DATE '2024-01-01', "
         "DATE '2024-01-02', source='eastmoney');",
     ),
-    "aki_stock_list": (
+    ("stock_daily", "aki_stock_daily", "tencent"): (
+        "SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', "
+        "DATE '2024-01-02', source='tencent');",
+        "SELECT * FROM aki_stock_daily('INVALID', DATE '2024-01-01', "
+        "DATE '2024-01-02', source='tencent');",
+    ),
+    ("stock_list", "aki_stock_list", "eastmoney"): (
         "SELECT * FROM aki_stock_list(source='eastmoney');",
         "SELECT * FROM aki_stock_list(source='invalid');",
+    ),
+    ("stock_block_trades", "aki_stock_block_trades", "eastmoney"): (
+        "SELECT * FROM aki_stock_block_trades('sh601318', DATE '2024-01-01', "
+        "DATE '2024-01-02', source='eastmoney');",
+        "SELECT * FROM aki_stock_block_trades('INVALID', DATE '2024-01-01', "
+        "DATE '2024-01-02', source='eastmoney');",
     ),
 }
 REQUIRED_SMOKE_GATES = frozenset(
@@ -276,50 +288,100 @@ def _csv_rows(output: str) -> list[list[str]]:
         raise ReleaseError(f"cannot parse DuckDB CLI CSV output: {exc}") from exc
 
 
-def _expected_datasets() -> set[str]:
+_CAPABILITY_ARRAY_PATTERN = re.compile(
+    r"pub\s+static\s+DELIVERED_CAPABILITIES\s*:\s*&\[Capability\]\s*=\s*&\[(.*?)\];",
+    re.DOTALL,
+)
+_CAPABILITY_ENTRY_PATTERN = re.compile(
+    r"(?:(?:#\[cfg\((?P<condition>.*?)\)\]\s*))?"
+    r"Capability\s*\{(?P<body>[^{}]*)\}",
+    re.DOTALL,
+)
+_CAPABILITY_FIELD_PATTERN = re.compile(
+    r'\b(dataset|function_name|source)\s*:\s*(?:"([^"]+)"|([A-Z][A-Z0-9_]*))'
+)
+_STRING_CONST_PATTERN = re.compile(
+    r'pub\s+const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"([^"]+)"'
+)
+
+
+def _expected_capabilities() -> list[tuple[str, str, str]]:
     manifest_path = ROOT / "Cargo.toml"
     source_path = ROOT / "src" / "core.rs"
     try:
         manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         source = source_path.read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
-        raise ReleaseError(f"cannot read release dataset configuration: {exc}") from exc
+        raise ReleaseError(f"cannot read release capability configuration: {exc}") from exc
 
     default_features = set(manifest.get("features", {}).get("default", []))
-    if "delivered-eastmoney" not in default_features:
-        return set()
+    string_consts = dict(_STRING_CONST_PATTERN.findall(source))
+    if "SUPPORTED_SOURCE" not in string_consts:
+        raise ReleaseError("could not locate SUPPORTED_SOURCE in src/core.rs")
 
-    array_pattern = re.compile(
-        r"pub\s+static\s+DELIVERED_CAPABILITIES\s*:\s*&\[Capability\]\s*=\s*&\[(.*?)\];",
-        re.DOTALL,
-    )
-    blocks = array_pattern.findall(source)
+    blocks = _CAPABILITY_ARRAY_PATTERN.findall(source)
     if not blocks:
         raise ReleaseError("could not locate DELIVERED_CAPABILITIES in src/core.rs")
 
-    names: set[str] = set()
-    conditional_pattern = re.compile(
-        r"#\[cfg\((.*?)\)\]\s*Capability\s*\{\s*dataset\s*:\s*\"([^\"]+)\"",
-        re.DOTALL,
-    )
-    dataset_pattern = re.compile(r'dataset\s*:\s*"([^"]+)"')
+    capabilities: list[tuple[str, str, str]] = []
     for block in blocks:
-        conditional = conditional_pattern.findall(block)
-        conditional_names = {name for _, name in conditional}
-        names.update(set(dataset_pattern.findall(block)) - conditional_names)
-        for condition, name in conditional:
-            condition_features = re.findall(r'feature\s*=\s*"([^"]+)"', condition)
-            if any(feature in default_features for feature in condition_features):
-                names.add(name)
-    return names
+        for entry in _CAPABILITY_ENTRY_PATTERN.finditer(block):
+            condition = entry.group("condition")
+            if condition is not None:
+                feature = re.fullmatch(
+                    r'\s*feature\s*=\s*"([^"]+)"\s*', condition
+                )
+                if feature is None:
+                    raise ReleaseError(f"unsupported capability cfg condition: {condition!r}")
+                if feature.group(1) not in default_features:
+                    continue
+
+            fields: dict[str, str] = {}
+            for field, value, constant in _CAPABILITY_FIELD_PATTERN.findall(
+                entry.group("body")
+            ):
+                if constant:
+                    if constant not in string_consts:
+                        raise ReleaseError(
+                            f"unknown capability constant {constant!r} in src/core.rs"
+                        )
+                    fields[field] = string_consts[constant]
+                else:
+                    fields[field] = value
+            missing = {"dataset", "function_name", "source"} - fields.keys()
+            if missing:
+                raise ReleaseError(
+                    f"capability declaration is missing fields: {', '.join(sorted(missing))}"
+                )
+            capabilities.append(
+                (fields["dataset"], fields["function_name"], fields["source"])
+            )
+    return capabilities
 
 
-def _endpoint_sql(function_name: str, *, invalid: bool = False) -> str:
+def _unique_capability_keys(capabilities: Sequence[tuple[str, str, str]]) -> bool:
+    return all(len(capability) == 3 for capability in capabilities) and len(
+        {(capability[0], capability[2]) for capability in capabilities}
+    ) == len(capabilities)
+
+
+def _capabilities_match(
+    expected: Sequence[tuple[str, str, str]],
+    actual: Sequence[tuple[str, str, str]],
+) -> bool:
+    return (
+        _unique_capability_keys(expected)
+        and _unique_capability_keys(actual)
+        and sorted(expected) == sorted(actual)
+    )
+
+
+def _endpoint_sql(capability: tuple[str, str, str], *, invalid: bool = False) -> str:
     try:
-        return SUPPORTED_ENDPOINTS[function_name][1 if invalid else 0]
+        return SUPPORTED_ENDPOINTS[capability][1 if invalid else 0]
     except KeyError as exc:
         raise ReleaseError(
-            f"registered data function {function_name!r} has no release smoke query"
+            f"registered data capability {capability!r} has no release smoke query"
         ) from exc
 
 
@@ -435,50 +497,44 @@ def smoke(
                     f"{expected_extension_version!r}: {actual_extension_versions!r}"
                 )
 
-            actual_datasets = [
-                row[0].strip()
-                for row in _csv_rows(
-                    _run_cli(
-                        cli_path,
-                        load_prefix + "SELECT dataset FROM aki_datasets() ORDER BY dataset;",
-                    ).stdout
-                )
-                if row
-            ]
-            expected_datasets = sorted(_expected_datasets())
-            datasets_ok = actual_datasets == expected_datasets
-            gates["registered_datasets"] = {
-                "passed": datasets_ok,
-                "expected": expected_datasets,
-                "actual": actual_datasets,
-            }
-            if not datasets_ok:
-                raise ReleaseError(
-                    f"aki_datasets() returned {actual_datasets!r}; expected {expected_datasets!r}"
-                )
-
-            functions = [
-                row[1]
+            actual_capabilities = [
+                tuple(value.strip() for value in row[:3])
                 for row in _csv_rows(
                     _run_cli(
                         cli_path,
                         load_prefix
-                        + "SELECT dataset, function_name FROM aki_datasets() ORDER BY dataset;",
+                        + "SELECT dataset, function_name, source FROM aki_datasets() "
+                        + "ORDER BY dataset, function_name, source;",
                     ).stdout
                 )
-                if len(row) >= 2
+                if row
             ]
+            expected_capabilities = sorted(_expected_capabilities())
+            capabilities_ok = _capabilities_match(expected_capabilities, actual_capabilities)
+            gates["registered_datasets"] = {
+                "passed": capabilities_ok,
+                "expected": [list(capability) for capability in expected_capabilities],
+                "actual": [list(capability) for capability in actual_capabilities],
+                "unique": _unique_capability_keys(actual_capabilities),
+            }
+            if not capabilities_ok:
+                raise ReleaseError(
+                    "aki_datasets() returned capabilities "
+                    f"{actual_capabilities!r}; expected {expected_capabilities!r}"
+                )
+
             external_results: dict[str, dict[str, Any]] = {}
             invalid_results: dict[str, dict[str, Any]] = {}
-            for function_name in functions:
+            for capability in actual_capabilities:
+                label = "/".join(capability)
                 external_sql = (
                     load_prefix
                     + "SET enable_external_access=false; "
-                    + _endpoint_sql(function_name)
+                    + _endpoint_sql(capability)
                 )
                 external = _run_cli(cli_path, external_sql, check=False)
                 external_text = f"{external.stdout}\n{external.stderr}"
-                external_results[function_name] = {
+                external_results[label] = {
                     "passed": (
                         external.returncode != 0
                         and "DUCKAKI_EXTERNAL_ACCESS_DISABLED" in external_text
@@ -488,11 +544,11 @@ def smoke(
                 }
                 invalid = _run_cli(
                     cli_path,
-                    load_prefix + _endpoint_sql(function_name, invalid=True),
+                    load_prefix + _endpoint_sql(capability, invalid=True),
                     check=False,
                 )
                 invalid_text = f"{invalid.stdout}\n{invalid.stderr}"
-                invalid_results[function_name] = {
+                invalid_results[label] = {
                     "passed": (
                         invalid.returncode != 0
                         and "DUCKAKI_INVALID_ARGUMENT" in invalid_text

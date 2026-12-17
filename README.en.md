@@ -11,11 +11,11 @@ DuckAki is a native DuckDB C API extension written in pure Rust for querying Chi
 ## Features
 
 - **Native extension** — Runs directly in DuckDB using Rust and the DuckDB C API.
-- **Standard SQL table functions**: Provides `aki_datasets()`, `aki_stock_daily()` (fixed 12-column schema with `none` / `qfq` / `hfq` adjustments), and `aki_stock_list()`.
+- **Standard SQL table functions**: The default delivery includes `aki_datasets()`, `aki_stock_daily()` (fixed 12-column schema with `none` / `qfq` / `hfq` adjustments; Tencent is a qualified explicit source), `aki_stock_list()`, and `aki_stock_block_trades()` for Shanghai/Shenzhen A-share stocks.
 - **Host safety boundaries**: Zero network requests during bind; `SET enable_external_access=false` blocks all networked functions (`aki_datasets()` remains available offline); access policy is re-checked at execution; callback panics and errors are isolated with explicit error codes (`DUCKAKI_*`).
 - **Multi-version, multi-platform releases**: [GitHub Releases](https://github.com/chorust/DuckAki/releases) provides 16 prebuilt artifacts covering **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64, macOS Intel / Apple Silicon**.
 
-> **Scope & validation**: Currently registers only `aki_datasets()`, `aki_stock_daily()`, and `aki_stock_list()`. ETF and index functions were removed from product scope because raw Eastmoney historical `f56/f57` field evidence could not be verified (see [research notes](specs/002-adjust-datasets-release/research.md)). See [Interface & Data Contract](docs/spec.md) for the full contract and [Acceptance Report](docs/validation/acceptance.md) for verification records.
+> **Scope & validation**: The default delivery includes `aki_datasets()`, Eastmoney and explicitly selected Tencent daily bars, `aki_stock_list()`, and individual block trades for supported Shanghai/Shenzhen A-share stocks. Trade rows matched exchange disclosures. A raw `PREMIUM_RATIO: null` was confirmed in the same Eastmoney report for a REIT outside the function’s stock-code range; a complete report scan found no missing nullable values among 335,496 supported stock rows. Offline regressions cover null-to-SQL-NULL handling. ETF and index functions were removed from product scope because raw Eastmoney historical `f56/f57` field evidence could not be verified (see [research notes](specs/002-adjust-datasets-release/research.md)). See [Interface & Data Contract](docs/spec.md), [G2 Source Record](docs/validation/g2-source.md), and [Acceptance Report](docs/validation/acceptance.md).
 
 ## Install
 
@@ -31,7 +31,7 @@ PRAGMA platform;
 Release filenames include version and platform suffixes and cannot be passed directly to `INSTALL` via a GitHub URL or ZIP archive. Download the `.duckdb_extension.gz` asset and decompress it to `duckaki.duckdb_extension`:
 
 ```bash
-DUCKAKI_VERSION=v0.2.0
+DUCKAKI_VERSION=v0.3.0
 DUCKDB_VERSION=$(duckdb -list -noheader :memory: "SELECT version();")
 PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ASSET="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.duckdb_extension.gz"
@@ -56,7 +56,7 @@ SELECT * FROM aki_datasets();
 <summary>Optional: download ZIP and verify SHA256SUMS</summary>
 
 ```bash
-DUCKAKI_VERSION=v0.2.0
+DUCKAKI_VERSION=v0.3.0
 DUCKDB_VERSION=$(duckdb -list -noheader :memory: "SELECT version();")
 PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ZIP="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.zip"
@@ -106,6 +106,33 @@ SELECT
 FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-10', source='eastmoney', adjust='qfq')
 ORDER BY trade_date ASC;
 ```
+
+### Tencent daily bars and individual block trades
+
+Tencent passed live-source qualification and is enabled as an explicit source in default builds. Individual block trades are also enabled by default. Their rows match exchange disclosures; a raw `PREMIUM_RATIO: null` was confirmed for a REIT from the same report, while a full historical scan found no missing nullable fields in supported stock rows. See the [source evidence](docs/validation/g2-source.md#additional-all-market-nullable-scans-2026-12-16).
+
+Tencent uses the existing 12-column `aki_stock_daily` schema and requires explicit `source='tencent'`. `adjust` accepts `'none'`, `'qfq'`, or `'hfq'`:
+
+```sql
+SELECT symbol, trade_date, open, high, low, close, volume_shares, amount,
+       currency, source, adjustment, fetched_at
+FROM aki_stock_daily('sh600000', DATE '2024-01-01', DATE '2024-01-10',
+                     source='tencent', adjust='none')
+ORDER BY trade_date;
+```
+
+Tencent daily bars cover the configured Shanghai, Shenzhen, and Beijing A-share code segments. Prices are CNY per share, volume is in shares or depositary-receipt units, and amount is in CNY. For `sh689`, volume counts depositary receipts, not underlying shares.
+
+Individual block trades use the Eastmoney source and query one Shanghai or Shenzhen A-share symbol over an inclusive date range:
+
+```sql
+SELECT *
+FROM aki_stock_block_trades('sh600000', DATE '2024-01-01', DATE '2024-01-31',
+                            source='eastmoney')
+ORDER BY trade_date, symbol;
+```
+
+The fixed 11-column result is ordered as `symbol`, `trade_date`, `deal_price`, `volume_shares`, `amount`, `premium_ratio`, `buyer_branch`, `seller_branch`, `currency`, `source`, and `fetched_at`. Deal price is CNY/share, volume is shares, amount is CNY, and premium ratio is signed. Block trades are limited to Shanghai and Shenzhen A-shares; BSE and all other non-SH/SZ A-share instruments are excluded, including `sh689` depositary receipts, B-shares, and funds.
 
 ### Query the full A-share stock list
 
@@ -194,8 +221,11 @@ duckdb -unsigned -c "LOAD './build/release/extension/duckaki/duckaki.duckdb_exte
 
 ## Limitations
 
-- **Symbols & source**: Networked functions require an explicit `source='eastmoney'`. Stock symbols must use a 2-letter lowercase exchange prefix + 6 digits (`sh` 600/601/603/605/688/689, `sz` 000/001/002/003/300/301/302, `bj` 920; legacy BSE prefixes `43/83/87/88` are rejected before any network call).
-- **Date range limit**: `aki_stock_daily` allows at most 366 calendar days per query; exceeding the limit returns `DUCKAKI_LIMIT_EXCEEDED`.
-- **Units & adjustments**: Stock volume is converted from upstream lots (手) × 100 into shares. Forward-adjusted (`qfq`) prices are computed upstream and may drift after future corporate actions; materialize to Parquet with `fetched_at` when reproducibility is required.
+- **Symbols & source**: Networked functions require an explicit source. Daily bars support `source='eastmoney'`; Tencent daily bars with `source='tencent'` require their source qualification to pass and the build to enable them. Daily bars cover the configured Shanghai, Shenzhen, and Beijing A-share segments (`sh` 600/601/603/605/688/689, `sz` 000/001/002/003/300/301/302, `bj` 920; legacy BSE prefixes `43/83/87/88` are rejected before any request). `aki_stock_list` supports Eastmoney only. Individual block trades require `source='eastmoney'` and are limited to Shanghai and Shenzhen A-shares; BSE and all other non-SH/SZ A-share instruments are excluded, including `sh689` depositary receipts, B-shares, and funds.
+- **Date range**: Daily bars and block trades accept inclusive ranges of at most 366 calendar days. A single day is valid; longer ranges fail before a request with `DUCKAKI_LIMIT_EXCEEDED`.
+- **Daily-bar units & adjustments**: Prices are CNY/share and amounts are CNY. Tencent `sh688` and `sh689` raw volume is already expressed in shares or depositary-receipt units; other supported codes are converted from upstream lots (手) × 100. For `sh689`, the volume is a count of depositary receipts, not underlying shares, and price is CNY per receipt. Forward-adjusted (`qfq`) prices are computed upstream and may drift after future corporate actions; materialize to Parquet with `fetched_at` when reproducibility is required.
+- **Block-trade fields**: Deal price is CNY/share, volume is shares, and amount is CNY. `premium_ratio` is a signed fraction: `0.01` means a 1% premium and negative values indicate a discount. If the source explicitly omits premium ratio or buyer/seller branch names, those fields remain `NULL`; identical disclosed values on separate trades are not deduplicated.
+- **Failures & completeness**: A source-confirmed empty interval returns zero rows with the result schema intact. Access failures, invalid or missing required data, incomplete coverage, or contradictory pagination/split counts fail the entire batch without partial rows; the function does not switch sources automatically. Each block-trade scan is limited to 30 seconds, 63 logical requests, and 4,096 rows; exceeding a limit fails the query.
 - **External access control**: When `SET enable_external_access=false` is enabled in DuckDB, networked functions fail in bind/init with `DUCKAKI_EXTERNAL_ACCESS_DISABLED`.
 - **License & data ownership**: Code is licensed under [Apache-2.0](LICENSE). Market data is requested directly from the upstream source by the user; extension artifacts contain no market data.
+

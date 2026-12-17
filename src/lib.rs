@@ -2,6 +2,9 @@
 
 pub mod core;
 pub mod eastmoney;
+pub mod eastmoney_block;
+pub mod tencent;
+pub(crate) mod source_http;
 
 #[cfg(not(feature = "v2"))]
 pub mod bindings;

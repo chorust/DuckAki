@@ -7,7 +7,7 @@ require duckaki
 query I
 SELECT count(*) FROM aki_datasets();
 ----
-2
+4
 
 query IIIIII
 DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
@@ -23,6 +23,22 @@ amount	DOUBLE	YES	NULL	NULL	NULL
 currency	VARCHAR	YES	NULL	NULL	NULL
 source	VARCHAR	YES	NULL	NULL	NULL
 adjustment	VARCHAR	YES	NULL	NULL	NULL
+fetched_at	TIMESTAMP WITH TIME ZONE	YES	NULL	NULL	NULL
+
+# Eastmoney block trades retain the exact 11-column schema
+query IIIIII
+DESCRIBE SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+symbol	VARCHAR	YES	NULL	NULL	NULL
+trade_date	DATE	YES	NULL	NULL	NULL
+deal_price	DOUBLE	YES	NULL	NULL	NULL
+volume_shares	BIGINT	YES	NULL	NULL	NULL
+amount	DOUBLE	YES	NULL	NULL	NULL
+premium_ratio	DOUBLE	YES	NULL	NULL	NULL
+buyer_branch	VARCHAR	YES	NULL	NULL	NULL
+seller_branch	VARCHAR	YES	NULL	NULL	NULL
+currency	VARCHAR	YES	NULL	NULL	NULL
+source	VARCHAR	YES	NULL	NULL	NULL
 fetched_at	TIMESTAMP WITH TIME ZONE	YES	NULL	NULL	NULL
 
 # Named parameters: default adjust = none, explicit none, qfq, hfq all bind
@@ -82,4 +98,28 @@ statement error
 SELECT * FROM aki_stock_daily('bj832317', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
 ----
 DUCKAKI_INVALID_ARGUMENT
+
+# Every network-backed source entry rejects before fetching when external access is disabled
+statement ok
+SET enable_external_access=false;
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_EXTERNAL_ACCESS_DISABLED
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent');
+----
+DUCKAKI_EXTERNAL_ACCESS_DISABLED
+
+statement error
+SELECT * FROM aki_stock_list(source='eastmoney');
+----
+DUCKAKI_EXTERNAL_ACCESS_DISABLED
+
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_EXTERNAL_ACCESS_DISABLED
 

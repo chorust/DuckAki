@@ -112,3 +112,88 @@ statement error
 SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='adjusted');
 ----
 DUCKAKI_INVALID_ARGUMENT
+
+# 13. Tencent source preserves the 12-column schema contract
+query IIIIII
+DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent');
+----
+symbol	VARCHAR	YES	NULL	NULL	NULL
+trade_date	DATE	YES	NULL	NULL	NULL
+open	DOUBLE	YES	NULL	NULL	NULL
+high	DOUBLE	YES	NULL	NULL	NULL
+low	DOUBLE	YES	NULL	NULL	NULL
+close	DOUBLE	YES	NULL	NULL	NULL
+volume_shares	BIGINT	YES	NULL	NULL	NULL
+amount	DOUBLE	YES	NULL	NULL	NULL
+currency	VARCHAR	YES	NULL	NULL	NULL
+source	VARCHAR	YES	NULL	NULL	NULL
+adjustment	VARCHAR	YES	NULL	NULL	NULL
+fetched_at	TIMESTAMP WITH TIME ZONE	YES	NULL	NULL	NULL
+
+# 14. Tencent adjustment values bind and produce an EXPLAIN plan
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='none')
+);
+----
+12
+
+statement ok
+EXPLAIN SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='none');
+
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='qfq')
+);
+----
+12
+
+statement ok
+EXPLAIN SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='qfq');
+
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='hfq')
+);
+----
+12
+
+statement ok
+EXPLAIN SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='hfq');
+
+# 15. Unknown source and invalid or NULL adjustment values are rejected at bind time
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='unknown');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust='bad');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent', adjust=NULL);
+----
+DUCKAKI_INVALID_ARGUMENT
+
+# 16. Single-day and inclusive 366-day date ranges bind successfully
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-01', source='tencent')
+);
+----
+12
+
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-12-31', source='tencent')
+);
+----
+12
+
+# 17. Inclusive 367-day date range is rejected during bind
+statement error
+SELECT * FROM aki_stock_daily('sz000001', DATE '2023-01-01', DATE '2024-01-02', source='tencent');
+----
+DUCKAKI_LIMIT_EXCEEDED

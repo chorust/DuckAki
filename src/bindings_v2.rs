@@ -6,8 +6,8 @@
 //! `eastmoney` for request validation, fetching and result checks.
 
 use crate::core::{
-    Adjustment, DailyRequest, DuckAkiError, ListRequest, ALLOWED_ADJUSTMENTS_MSG,
-    DELIVERED_CAPABILITIES,
+    Adjustment, BlockTradeRequest, DailyRequest, DuckAkiError, ListRequest,
+    ALLOWED_ADJUSTMENTS_MSG, DELIVERED_CAPABILITIES,
 };
 use crate::eastmoney;
 use duckdb_loadable_macros::duckdb_entrypoint_c_api_v2;
@@ -264,6 +264,21 @@ const STOCK_COLUMNS: &[(&str, LogicalTypeIdArg)] = &[
     ("fetched_at", LogicalTypeIdArg::TimestampTz),
 ];
 
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+const BLOCK_TRADE_COLUMNS: &[(&str, LogicalTypeIdArg)] = &[
+    ("symbol", LogicalTypeIdArg::Varchar),
+    ("trade_date", LogicalTypeIdArg::Date),
+    ("deal_price", LogicalTypeIdArg::Double),
+    ("volume_shares", LogicalTypeIdArg::Bigint),
+    ("amount", LogicalTypeIdArg::Double),
+    ("premium_ratio", LogicalTypeIdArg::Double),
+    ("buyer_branch", LogicalTypeIdArg::Varchar),
+    ("seller_branch", LogicalTypeIdArg::Varchar),
+    ("currency", LogicalTypeIdArg::Varchar),
+    ("source", LogicalTypeIdArg::Varchar),
+    ("fetched_at", LogicalTypeIdArg::TimestampTz),
+];
+
 // -------------------------------------------------------------
 // aki_stock_daily
 // -------------------------------------------------------------
@@ -325,7 +340,7 @@ impl TableFunctionCallbacks for DailyFunc {
                 "external access was disabled prior to execution".to_string(),
             )));
         }
-        let batch = eastmoney::fetch_and_validate(&bind_data.request).map_err(to_neo_error)?;
+        let batch = crate::core::fetch_and_validate_daily(&bind_data.request).map_err(to_neo_error)?;
         Ok((
             Some(DailyGlobalState {
                 records: batch.records,
@@ -461,6 +476,173 @@ impl TableFunctionCallbacks for DailyFunc {
         }
 
         *guard = end;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+fn write_column<T, R>(
+    output: &mut DataChunkRef<'_>,
+    column: usize,
+    records: &[R],
+    mut extract: impl for<'r> FnMut(&'r R) -> Option<T::Write<'r>>,
+) -> NeoResult<()>
+where
+    T: duckdb_neo::vector::WritableVectorElement,
+{
+    let mut vector = output.get_vector_at_mut::<T>(column)?;
+    vector.set_size(records.len())?;
+    let mut writer = vector.writer()?;
+    for (row, record) in records.iter().enumerate() {
+        writer.set(row, extract(record))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+struct BlockTradesBindData {
+    request: BlockTradeRequest,
+}
+
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+struct BlockTradesFunc;
+
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+struct BlockTradesGlobalState {
+    records: Vec<crate::core::BlockTradeRecord>,
+    index: Mutex<usize>,
+}
+
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+impl BlockTradesFunc {
+    fn signature() -> SignatureBuilder {
+        SignatureBuilder::new()
+            .param(FunctionParameter::new::<String>("symbol"))
+            .param(FunctionParameter::new::<DateValue>("start_date"))
+            .param(FunctionParameter::new::<DateValue>("end_date"))
+            .param(
+                FunctionParameter::with_default("source", "".to_string())
+                    .kind(FunctionParameterKind::Named),
+            )
+    }
+}
+
+#[cfg(feature = "delivered-eastmoney-block-trades")]
+impl TableFunctionCallbacks for BlockTradesFunc {
+    type BindData = BlockTradesBindData;
+    type GlobalState = BlockTradesGlobalState;
+    type LocalState = ();
+
+    fn bind(
+        &self,
+        context: &Context,
+        arguments: Vec<BindArgument>,
+        bind_handle: BindFunctionHandle<'_>,
+    ) -> NeoResult<Self::BindData> {
+        if !external_access_enabled(context)? {
+            return Err(to_neo_error(DuckAkiError::ExternalAccessDisabled(
+                "external access is disabled in DuckDB configuration".to_string(),
+            )));
+        }
+        if arguments.len() < 4 {
+            return Err(to_neo_error(DuckAkiError::InvalidArgument(
+                "source parameter is required".to_string(),
+            )));
+        }
+        let symbol = bind_argument_string(&arguments[0], "symbol")?;
+        let start_date = bind_argument_date(&arguments[1], "start_date")?;
+        let end_date = bind_argument_date(&arguments[2], "end_date")?;
+        let source = bind_argument_string(&arguments[3], "source")?;
+        let (start, end) = match (date_value_to_naive(start_date), date_value_to_naive(end_date)) {
+            (Some(start), Some(end)) => (start, end),
+            _ => {
+                return Err(to_neo_error(DuckAkiError::InvalidArgument(
+                    "date parameter is out of range".to_string(),
+                )));
+            }
+        };
+        let request = BlockTradeRequest::new(symbol, start, end, source).map_err(to_neo_error)?;
+        for (name, kind) in BLOCK_TRADE_COLUMNS {
+            bind_handle.add_result_column(name, &logical_type_for(context, *kind)?)?;
+        }
+        bind_handle.set_cardinality(crate::core::MAX_BLOCK_TRADE_RECORDS, false)?;
+        bind_handle.set_order(duckdb_neo::table_function::OrderPreservation::None)?;
+        Ok(BlockTradesBindData { request })
+    }
+
+    fn init_global_state(
+        &self,
+        bind_data: &Self::BindData,
+        context: &Context,
+        _column_data: InitColumnData<'_>,
+    ) -> NeoResult<(Option<Self::GlobalState>, Option<usize>)> {
+        if !external_access_enabled(context)? {
+            return Err(to_neo_error(DuckAkiError::ExternalAccessDisabled(
+                "external access was disabled prior to execution".to_string(),
+            )));
+        }
+        let batch = crate::core::fetch_and_validate_block_trades(&bind_data.request)
+            .map_err(to_neo_error)?;
+        Ok((
+            Some(BlockTradesGlobalState {
+                records: batch.records,
+                index: Mutex::new(0),
+            }),
+            Some(1),
+        ))
+    }
+
+    fn init_local_state(
+        &self,
+        _bind_data: &Self::BindData,
+        _global_state: Option<&Self::GlobalState>,
+        _context: &Context,
+        _column_data: InitColumnData<'_>,
+    ) -> NeoResult<Option<Self::LocalState>> {
+        Ok(Some(()))
+    }
+
+    fn exec(
+        &self,
+        _bind_data: &Self::BindData,
+        global_state: Option<&Self::GlobalState>,
+        _local_state: Option<&mut Self::LocalState>,
+        _context: &Context,
+        mut output: DataChunkRef<'_>,
+        _column_info: ExecColumnInfo<'_>,
+    ) -> NeoResult<()> {
+        let state = global_state
+            .ok_or_else(|| duckdb_neo::Error::api_error("missing global state".to_string()))?;
+        let mut index = state
+            .index
+            .lock()
+            .map_err(|_| duckdb_neo::Error::api_error("state lock poisoned".to_string()))?;
+        let start = *index;
+        let total = state.records.len();
+        if start >= total {
+            output.get_vector_at_mut::<String>(0)?.set_size(0)?;
+            return Ok(());
+        }
+        let count = (total - start).min(output.capacity()?);
+        let end = start + count;
+
+        let slice = &state.records[start..end];
+        write_column::<String, _>(&mut output, 0, slice, |record| Some(record.symbol.as_str()))?;
+        write_column::<DateValue, _>(&mut output, 1, slice, |record| {
+            Some(naive_to_date_value(record.trade_date))
+        })?;
+        write_column::<f64, _>(&mut output, 2, slice, |record| Some(record.deal_price))?;
+        write_column::<i64, _>(&mut output, 3, slice, |record| Some(record.volume_shares))?;
+        write_column::<f64, _>(&mut output, 4, slice, |record| Some(record.amount))?;
+        write_column::<f64, _>(&mut output, 5, slice, |record| record.premium_ratio)?;
+        write_column::<String, _>(&mut output, 6, slice, |record| record.buyer_branch.as_deref())?;
+        write_column::<String, _>(&mut output, 7, slice, |record| record.seller_branch.as_deref())?;
+        write_column::<String, _>(&mut output, 8, slice, |record| Some(record.currency.as_str()))?;
+        write_column::<String, _>(&mut output, 9, slice, |record| Some(record.source.as_str()))?;
+        write_column::<TimestampTzValue, _>(&mut output, 10, slice, |record| {
+            Some(TimestampTzValue(record.fetched_at_micros))
+        })?;
+        *index = end;
         Ok(())
     }
 }
@@ -739,6 +921,13 @@ pub unsafe fn extension_entrypoint(extension: &Extension) -> Result<(), Box<dyn 
         "aki_stock_daily",
         DailyFunc::signature(),
         PanicIsolated(DailyFunc),
+    )
+    .register(extension)?;
+    #[cfg(feature = "delivered-eastmoney-block-trades")]
+    TableFunctionBuilder::new(
+        "aki_stock_block_trades",
+        BlockTradesFunc::signature(),
+        PanicIsolated(BlockTradesFunc),
     )
     .register(extension)?;
     TableFunctionBuilder::new(

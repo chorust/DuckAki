@@ -71,8 +71,98 @@ class ReleaseToolTests(unittest.TestCase):
             )
         )
         self.assertEqual(
-            release_tools._expected_datasets(),
-            {"stock_daily", "stock_list"},
+            set(release_tools._expected_capabilities()),
+            {
+                ("stock_daily", "aki_stock_daily", "eastmoney"),
+                ("stock_daily", "aki_stock_daily", "tencent"),
+                ("stock_list", "aki_stock_list", "eastmoney"),
+                ("stock_block_trades", "aki_stock_block_trades", "eastmoney"),
+            },
+        )
+
+    def test_expected_capabilities_tracks_each_delivery_feature(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="duckaki-capabilities-") as temp_dir:
+            root = Path(temp_dir)
+            (root / "src").mkdir()
+            (root / "src" / "core.rs").write_text(
+                '''pub const SUPPORTED_SOURCE: &str = "eastmoney";
+pub static DELIVERED_CAPABILITIES: &[Capability] = &[
+    #[cfg(feature = "delivered-eastmoney")]
+    Capability { dataset: "stock_daily", function_name: "aki_stock_daily", source: "eastmoney" },
+    #[cfg(feature = "delivered-tencent-daily")]
+    Capability { dataset: "stock_daily", function_name: "aki_stock_daily", source: "tencent" },
+    #[cfg(feature = "delivered-eastmoney")]
+    Capability { dataset: "stock_list", function_name: "aki_stock_list", source: "eastmoney" },
+    #[cfg(feature = "delivered-eastmoney-block-trades")]
+    Capability { dataset: "stock_block_trades", function_name: "aki_stock_block_trades", source: "eastmoney" },
+];
+''',
+                encoding="utf-8",
+            )
+            cases = (
+                (
+                    ["delivered-eastmoney"],
+                    {
+                        ("stock_daily", "aki_stock_daily", "eastmoney"),
+                        ("stock_list", "aki_stock_list", "eastmoney"),
+                    },
+                ),
+                (
+                    ["delivered-eastmoney", "delivered-tencent-daily"],
+                    {
+                        ("stock_daily", "aki_stock_daily", "eastmoney"),
+                        ("stock_daily", "aki_stock_daily", "tencent"),
+                        ("stock_list", "aki_stock_list", "eastmoney"),
+                    },
+                ),
+                (
+                    ["delivered-eastmoney", "delivered-eastmoney-block-trades"],
+                    {
+                        ("stock_daily", "aki_stock_daily", "eastmoney"),
+                        ("stock_list", "aki_stock_list", "eastmoney"),
+                        ("stock_block_trades", "aki_stock_block_trades", "eastmoney"),
+                    },
+                ),
+                (
+                    [
+                        "delivered-eastmoney",
+                        "delivered-tencent-daily",
+                        "delivered-eastmoney-block-trades",
+                    ],
+                    {
+                        ("stock_daily", "aki_stock_daily", "eastmoney"),
+                        ("stock_daily", "aki_stock_daily", "tencent"),
+                        ("stock_list", "aki_stock_list", "eastmoney"),
+                        ("stock_block_trades", "aki_stock_block_trades", "eastmoney"),
+                    },
+                ),
+            )
+            with mock.patch.object(release_tools, "ROOT", root):
+                manifest_path = root / "Cargo.toml"
+                for features, expected in cases:
+                    rendered = ", ".join(f'"{feature}"' for feature in features)
+                    manifest_path.write_text(
+                        f"[features]\ndefault = [{rendered}]\n",
+                        encoding="utf-8",
+                    )
+                    with self.subTest(features=features):
+                        self.assertEqual(set(release_tools._expected_capabilities()), expected)
+
+    def test_capabilities_match_rejects_missing_and_duplicate_rows(self) -> None:
+        expected = [
+            ("stock_daily", "aki_stock_daily", "eastmoney"),
+            ("stock_daily", "aki_stock_daily", "tencent"),
+            ("stock_list", "aki_stock_list", "eastmoney"),
+            ("stock_block_trades", "aki_stock_block_trades", "eastmoney"),
+        ]
+        self.assertTrue(release_tools._capabilities_match(expected, expected))
+        self.assertFalse(release_tools._capabilities_match(expected, expected[:-1]))
+        self.assertFalse(release_tools._capabilities_match(expected, expected + [expected[0]]))
+        self.assertFalse(
+            release_tools._capabilities_match(
+                expected,
+                expected + [("stock_daily", "other_function", "eastmoney")],
+            )
         )
 
     def setUp(self) -> None:

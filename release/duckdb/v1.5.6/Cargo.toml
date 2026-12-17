@@ -1,7 +1,7 @@
 # Derived in part from duckdb/extension-template-rs (commit abb7b2f3f954a47f90fc37a99cda3ce0618e6094)
 [package]
 name = "duckaki"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -23,9 +23,11 @@ path = "../../../src/wasm_lib.rs"
 crate-type = ["staticlib"]
 
 [features]
-default = ["delivered-eastmoney"]
-test-support = []
+default = ["delivered-eastmoney", "delivered-tencent-daily", "delivered-eastmoney-block-trades"]
+test-support = ["delivered-tencent-daily", "delivered-eastmoney-block-trades"]
 delivered-eastmoney = []
+delivered-tencent-daily = []
+delivered-eastmoney-block-trades = []
 [dependencies]
 duckdb = { version = "=1.10506.1", features = ["loadable-extension"] }
 ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }

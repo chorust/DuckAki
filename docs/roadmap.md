@@ -1,6 +1,6 @@
 # Roadmap
 
-状态：**当前产品交付 dataset discovery、股票日线和股票列表 (v0.2.0)**。四个 DuckDB 版本的离线回归已在 macOS arm64 通过，发布工具覆盖 16 个配置组合并完成官方 CLI archive 哈希校验。除 osx_arm64 的 DuckDB v2.0.0 官方 CLI 冒烟外，其他平台尚未构建。用户已将 ETF 与指数功能移出产品范围，因为无法取得 Eastmoney 历史 `f56/f57` 原始字段证据；来源映射未核验。历史资料见[G2 记录](validation/g2-source.md)和[研究笔记](../specs/002-adjust-datasets-release/research.md)。
+状态：**v0.3.0 默认交付 dataset discovery、东方财富和腾讯股票日线、股票列表及沪深 A 股大宗交易**。腾讯与大宗交易来源资格已完成并进入默认组合。大宗交易成交值和重复行已与交易所披露对照；同一来源报表的 `PREMIUM_RATIO` 原始 JSON `null` 已核实。该 null 样本是函数不支持的 REIT 代码；全历史扫描未在支持的股票代码中发现可空值。四个 DuckDB 版本的离线回归已在 macOS arm64 通过；四个版本的 Linux ARM64 默认发布产物也通过官方 CLI 冒烟。当前共对五个版本/平台组合完成发布冒烟（另含 DuckDB v2.0.0 macOS ARM64）；其余平台未在本轮构建。ETF 与指数功能因无法核实 Eastmoney 历史 `f56/f57` 原始字段证据而移出产品范围。历史资料见[G2 记录](validation/g2-source.md)、[验收报告](validation/acceptance.md)和[研究笔记](../specs/002-adjust-datasets-release/research.md)。
 
 ## 历史与当前交付
 
@@ -14,14 +14,17 @@
   - [x] **股票复权行情实现**：`aki_stock_daily` 支持 `adjust := 'none'|'qfq'|'hfq'`，接受有限负价；离线 synthetic fixture 覆盖参数映射及量额不变性。历史来源观察见 `specs/002-adjust-datasets-release/research.md`。
   - [x] **全 A 股标的列表**：实现 `aki_stock_list(source='eastmoney')` 多页顺序拉取、total 完整性校验、非股票段与废弃段过滤、名称保留。
   - [x] **宿主 panic 隔离兜底**：V1/V2 表函数回调捕获 unwind 并转为脱敏 `DUCKAKI_INTERNAL`；测试注入确认同一连接可继续查询。
+- [x] **P5a (Feature 003 腾讯日线)**：量额、复权、代码段及边界已通过真实来源核验并默认开放。
+- [x] **P5b (Feature 003 个股大宗交易)**：逐笔成交与交易所披露已核对；同一来源报表的 `PREMIUM_RATIO` JSON null 表示已实证，默认交付开启。样本为函数不支持的 REIT 代码；支持股票样本未观察到可空值。
 
 ## 核心接口边界
 
-| 数据集 | 表函数 | 支持参数 | 关键特性 / 计量单位 |
+| 数据集 | 表函数 | 支持参数 | 关键特性 / 计量单位 / 状态 |
 |---|---|---|---|
-| 能力目录 | `aki_datasets()` | 无 | 列出当前支持的股票日线与股票列表 |
-| 股票日线 | `aki_stock_daily(...)` | `symbol`, `start_date`, `end_date`, `source`, `adjust` | 沪深北 A 股；量为股（`volume_shares`）；支持复权 |
-| 股票列表 | `aki_stock_list(...)` | `source` | 沪深北全量快照；含退市代码；排除可转债与废弃代码 |
+| 能力目录 | `aki_datasets()` | 无 | 默认交付；离线列出已开放组合 |
+| 股票日线 | `aki_stock_daily(...)` | `symbol`, `start_date`, `end_date`, `source`, `adjust` | `eastmoney` 与显式选择的 `tencent` 默认交付。沪深北 A 股；量为股；`sh689` 量为存托凭证份数 |
+| 股票列表 | `aki_stock_list(...)` | `source` | 默认交付；沪深北全量快照，含退市代码，排除可转债与废弃代码 |
+| 个股大宗交易 | `aki_stock_block_trades(...)` | `symbol`, `start_date`, `end_date`, `source` | 默认交付开启；仅沪深 A 股，排除北交所及其他非沪深 A 股证券；价格 CNY/股、量为股、金额 CNY |
 
 ## 后续演进方向
 

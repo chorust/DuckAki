@@ -3,104 +3,41 @@ use crate::core::{
     ListRequest, StockListing, MAX_LIST_PAGES, MAX_LIST_RECORDS, MAX_RAW_RECORDS,
     SUPPORTED_SOURCE,
 };
+use crate::source_http;
 use chrono::{NaiveDate, Utc};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::io::Read;
 use std::time::{Duration, Instant};
+
+pub const MAX_HEADER_SIZE: usize = source_http::MAX_HEADER_SIZE;
+pub const MAX_BODY_SIZE: usize = source_http::MAX_BODY_SIZE;
 
 pub const PROD_ENDPOINT: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get";
 pub const PROD_LIST_ENDPOINT: &str = "https://push2.eastmoney.com/api/qt/clist/get";
-pub const MAX_HEADER_SIZE: usize = 32 * 1024;
-pub const MAX_BODY_SIZE: usize = 1024 * 1024;
 pub const MAX_LIST_BODY_SIZE: usize = 64 * 1024;
-
-fn resolve_endpoint() -> Result<String, DuckAkiError> {
-    #[cfg(feature = "test-support")]
-    {
-        if let Ok(endpoint) = std::env::var("DUCKAKI_TEST_ENDPOINT") {
-            let endpoint = endpoint.trim();
-            if !endpoint.is_empty() {
-                if is_loopback_url(endpoint) {
-                    return Ok(endpoint.to_string());
-                } else {
-                    return Err(DuckAkiError::Internal(format!(
-                        "DUCKAKI_TEST_ENDPOINT must be a loopback URL, got: {endpoint}"
-                    )));
-                }
-            }
-        }
-    }
-
-    Ok(PROD_ENDPOINT.to_string())
-}
 
 fn resolve_list_endpoint() -> Result<String, DuckAkiError> {
     #[cfg(feature = "test-support")]
     {
-        if let Ok(endpoint) = std::env::var("DUCKAKI_TEST_LIST_ENDPOINT") {
-            let endpoint = endpoint.trim();
-            if !endpoint.is_empty() {
-                if is_loopback_url(endpoint) {
-                    return Ok(endpoint.to_string());
-                } else {
-                    return Err(DuckAkiError::Internal(format!(
-                        "DUCKAKI_TEST_LIST_ENDPOINT must be a loopback URL, got: {endpoint}"
-                    )));
-                }
-            }
+        if std::env::var("DUCKAKI_TEST_LIST_ENDPOINT")
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return source_http::resolve_endpoint("DUCKAKI_TEST_LIST_ENDPOINT", PROD_LIST_ENDPOINT);
         }
-        if let Ok(endpoint) = std::env::var("DUCKAKI_TEST_ENDPOINT") {
-            let endpoint = endpoint.trim();
-            if !endpoint.is_empty() && is_loopback_url(endpoint) {
-                return Ok(format!("{endpoint}/clist"));
-            }
+        if std::env::var("DUCKAKI_TEST_ENDPOINT")
+            .ok()
+            .is_some_and(|value| {
+                let trimmed = value.trim();
+                !trimmed.is_empty() && source_http::is_loopback_url(trimmed)
+            })
+        {
+            let base = source_http::resolve_endpoint("DUCKAKI_TEST_ENDPOINT", PROD_ENDPOINT)?;
+            return Ok(format!("{base}/clist"));
         }
     }
 
     Ok(PROD_LIST_ENDPOINT.to_string())
-}
-
-#[cfg(feature = "test-support")]
-fn is_loopback_url(url: &str) -> bool {
-    [
-        "http://127.0.0.1:",
-        "http://localhost:",
-        "http://[::1]:",
-        "https://127.0.0.1:",
-        "https://localhost:",
-        "https://[::1]:",
-    ]
-    .iter()
-    .any(|prefix| url.starts_with(prefix))
-}
-
-#[cfg(feature = "test-support")]
-fn request_timeout_for_url(url: &str, default_secs: u64) -> Duration {
-    if is_loopback_url(url) {
-        if let Some(timeout_ms) = std::env::var("DUCKAKI_TEST_TIMEOUT_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|timeout_ms| *timeout_ms > 0)
-        {
-            return Duration::from_millis(timeout_ms);
-        }
-    }
-    Duration::from_secs(default_secs)
-}
-
-#[cfg(not(feature = "test-support"))]
-fn request_timeout_for_url(_url: &str, default_secs: u64) -> Duration {
-    Duration::from_secs(default_secs)
-}
-
-fn check_deadline(deadline: Instant, stage: &str) -> Result<(), DuckAkiError> {
-    if Instant::now() >= deadline {
-        return Err(DuckAkiError::SourceAccess(format!(
-            "[{SUPPORTED_SOURCE}] request deadline exceeded during {stage}"
-        )));
-    }
-    Ok(())
 }
 
 fn market_id(market: &str) -> Result<i64, DuckAkiError> {
@@ -199,88 +136,8 @@ pub fn build_list_page_url(base_url: &str, pn: usize) -> String {
 }
 
 pub fn http_get(url: &str) -> Result<String, DuckAkiError> {
-    let deadline = Instant::now() + request_timeout_for_url(url, 30);
-    http_get_until_max_body(url, &[], deadline, MAX_BODY_SIZE)
-}
-
-fn http_get_until(
-    base_url: &str,
-    query_pairs: &[(&str, String)],
-    deadline: Instant,
-) -> Result<String, DuckAkiError> {
-    http_get_until_max_body(base_url, query_pairs, deadline, MAX_BODY_SIZE)
-}
-
-fn http_get_until_max_body(
-    base_url: &str,
-    query_pairs: &[(&str, String)],
-    deadline: Instant,
-    max_body_size: usize,
-) -> Result<String, DuckAkiError> {
-    check_deadline(deadline, "request setup")?;
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let phase_timeout = remaining.min(Duration::from_secs(5));
-    let config = ureq::config::Config::builder()
-        .timeout_global(Some(remaining))
-        .timeout_resolve(Some(phase_timeout))
-        .timeout_connect(Some(phase_timeout))
-        .timeout_recv_body(Some(remaining))
-        .max_redirects(0)
-        .max_response_header_size(MAX_HEADER_SIZE)
-        .http_status_as_error(false)
-        .build();
-
-    let agent: ureq::Agent = config.new_agent();
-    let request = agent
-        .get(base_url)
-        .query_pairs(query_pairs.iter().map(|(k, v)| (*k, v.as_str())));
-
-    let resp = match request.call() {
-        Ok(r) => r,
-        Err(ureq::Error::LargeResponseHeader(actual, limit)) => {
-            return Err(DuckAkiError::LimitExceeded(format!(
-                "[{SUPPORTED_SOURCE}] response header size {actual} exceeds {limit} bytes limit"
-            )));
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            return Err(DuckAkiError::SourceAccess(format!(
-                "[{SUPPORTED_SOURCE}] connection/request error: {msg}"
-            )));
-        }
-    };
-
-    check_deadline(deadline, "response headers")?;
-    let status = resp.status().as_u16();
-    if status < 200 || status >= 300 {
-        return Err(DuckAkiError::SourceAccess(format!(
-            "[{SUPPORTED_SOURCE}] http_status={status}"
-        )));
-    }
-
-    let reader = resp.into_body().into_reader();
-    let mut buf = Vec::new();
-    let take_limit = (max_body_size + 1) as u64;
-    match reader.take(take_limit).read_to_end(&mut buf) {
-        Ok(_) => {
-            if buf.len() > max_body_size {
-                return Err(DuckAkiError::LimitExceeded(format!(
-                    "[{SUPPORTED_SOURCE}] response body exceeds {} bytes limit",
-                    max_body_size
-                )));
-            }
-        }
-        Err(e) => {
-            return Err(DuckAkiError::SourceAccess(format!(
-                "[{SUPPORTED_SOURCE}] read body failed: {e}"
-            )));
-        }
-    }
-    check_deadline(deadline, "response body")?;
-
-    String::from_utf8(buf).map_err(|e| {
-        DuckAkiError::SourceData(format!("[{SUPPORTED_SOURCE}] body is not valid UTF-8: {e}"))
-    })
+    let deadline = Instant::now() + source_http::request_timeout_for_url(url, 30);
+    source_http::http_get_until_max_body(SUPPORTED_SOURCE, url, &[], deadline, MAX_BODY_SIZE)
 }
 
 pub fn parse_raw_volume_to_shares(vol_str: &str) -> Result<i64, DuckAkiError> {
@@ -361,7 +218,7 @@ fn parse_kline_response_until(
     let json: Value = serde_json::from_str(body).map_err(|e| {
         DuckAkiError::SourceData(format!("[{SUPPORTED_SOURCE}] JSON decode error: {e}"))
     })?;
-    check_deadline(deadline, "JSON parsing")?;
+    source_http::check_deadline(SUPPORTED_SOURCE, deadline, "JSON parsing")?;
 
     let rc = json.get("rc").and_then(|v| v.as_i64()).ok_or_else(|| {
         DuckAkiError::SourceData(format!("[{SUPPORTED_SOURCE}] missing or invalid 'rc' in envelope"))
@@ -425,7 +282,7 @@ fn parse_kline_response_until(
     };
 
     if klines.is_empty() {
-        check_deadline(deadline, "response validation")?;
+        source_http::check_deadline(SUPPORTED_SOURCE, deadline, "response validation")?;
         return Ok(Vec::new());
     }
 
@@ -440,7 +297,7 @@ fn parse_kline_response_until(
     let mut records = Vec::with_capacity(klines.len());
     let mut seen_dates = HashSet::new();
     for item in klines {
-        check_deadline(deadline, "record parsing")?;
+        source_http::check_deadline(SUPPORTED_SOURCE, deadline, "record parsing")?;
         let line = item.as_str().ok_or_else(|| {
             DuckAkiError::SourceData(format!("[{SUPPORTED_SOURCE}] kline item is not a string"))
         })?;
@@ -557,11 +414,11 @@ fn parse_kline_response_until(
         });
     }
 
-    check_deadline(deadline, "record validation")?;
+    source_http::check_deadline(SUPPORTED_SOURCE, deadline, "record validation")?;
     records.retain(|record| {
         record.trade_date >= req.start_date && record.trade_date <= req.end_date
     });
-    check_deadline(deadline, "date filtering")?;
+    source_http::check_deadline(SUPPORTED_SOURCE, deadline, "date filtering")?;
     Ok(records)
 }
 
@@ -569,28 +426,40 @@ pub fn fetch_and_parse(
     req: &DailyRequest,
     fetched_at_micros: i64,
 ) -> Result<Vec<DailyRecord>, DuckAkiError> {
-    let base_endpoint = resolve_endpoint()?;
+    let base_endpoint = source_http::resolve_endpoint("DUCKAKI_TEST_ENDPOINT", PROD_ENDPOINT)?;
     let params = kline_query_params(req)?;
-    let deadline = Instant::now() + request_timeout_for_url(&base_endpoint, 30);
-    let body = http_get_until(&base_endpoint, &params, deadline)?;
+    let deadline = Instant::now() + source_http::request_timeout_for_url(&base_endpoint, 30);
+    let body = source_http::http_get_until_max_body(
+        SUPPORTED_SOURCE,
+        &base_endpoint,
+        &params,
+        deadline,
+        MAX_BODY_SIZE,
+    )?;
     parse_kline_response_until(&body, req, fetched_at_micros, deadline)
 }
 
 pub(crate) fn fetch_and_validate(req: &DailyRequest) -> Result<FetchBatch, DuckAkiError> {
-    let base_endpoint = resolve_endpoint()?;
+    let base_endpoint = source_http::resolve_endpoint("DUCKAKI_TEST_ENDPOINT", PROD_ENDPOINT)?;
     let params = kline_query_params(req)?;
-    let deadline = Instant::now() + request_timeout_for_url(&base_endpoint, 30);
-    let body = http_get_until(&base_endpoint, &params, deadline)?;
+    let deadline = Instant::now() + source_http::request_timeout_for_url(&base_endpoint, 30);
+    let body = source_http::http_get_until_max_body(
+        SUPPORTED_SOURCE,
+        &base_endpoint,
+        &params,
+        deadline,
+        MAX_BODY_SIZE,
+    )?;
     let records = parse_kline_response_until(&body, req, 0, deadline)?;
     let mut batch = FetchBatch::validate_and_create_with_deadline(records, req, 0, deadline)?;
-    check_deadline(deadline, "output preparation")?;
+    source_http::check_deadline(SUPPORTED_SOURCE, deadline, "output preparation")?;
 
     let fetched_at_micros = Utc::now().timestamp_micros();
     batch.fetched_at_micros = fetched_at_micros;
     for record in &mut batch.records {
         record.fetched_at_micros = fetched_at_micros;
     }
-    check_deadline(deadline, "output preparation")?;
+    source_http::check_deadline(SUPPORTED_SOURCE, deadline, "output preparation")?;
     Ok(batch)
 }
 
@@ -606,7 +475,7 @@ where
     F: FnMut() -> bool,
 {
     let base_url = resolve_list_endpoint()?;
-    let deadline = Instant::now() + request_timeout_for_url(&base_url, 180);
+    let deadline = Instant::now() + source_http::request_timeout_for_url(&base_url, 180);
     fetch_and_validate_stock_list_from_url(req, &base_url, deadline, is_cancelled)
 }
 
@@ -632,15 +501,21 @@ where
                 "[{SUPPORTED_SOURCE}] clist request interrupted before page {pn}"
             )));
         }
-        check_deadline(deadline, "clist page fetch")?;
+        source_http::check_deadline(SUPPORTED_SOURCE, deadline, "clist page fetch")?;
         let params = list_query_params(pn);
-        let body = http_get_until_max_body(base_url, &params, deadline, MAX_LIST_BODY_SIZE)?;
+        let body = source_http::http_get_until_max_body(
+            SUPPORTED_SOURCE,
+            base_url,
+            &params,
+            deadline,
+            MAX_LIST_BODY_SIZE,
+        )?;
         if is_cancelled() {
             return Err(DuckAkiError::SourceAccess(format!(
                 "[{SUPPORTED_SOURCE}] clist request interrupted after page {pn}"
             )));
         }
-        check_deadline(deadline, "clist JSON decode")?;
+        source_http::check_deadline(SUPPORTED_SOURCE, deadline, "clist JSON decode")?;
 
         let json: Value = serde_json::from_str(&body).map_err(|e| {
             DuckAkiError::SourceData(format!("[{SUPPORTED_SOURCE}] clist JSON decode error: {e}"))

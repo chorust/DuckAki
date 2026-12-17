@@ -13,8 +13,14 @@ pub const MAX_OUTPUT_RECORDS: usize = 366;
 pub const MAX_LIST_PAGES: usize = 100;
 /// Maximum raw listings allowed from source.
 pub const MAX_LIST_RECORDS: usize = 10000;
+/// Maximum logical report requests for a single block-trade query.
+pub const MAX_BLOCK_TRADE_REQUESTS: usize = 63;
+/// Maximum block-trade rows returned by a single query.
+pub const MAX_BLOCK_TRADE_RECORDS: usize = 4096;
 /// Supported source in version 0.2.
 pub const SUPPORTED_SOURCE: &str = "eastmoney";
+/// Tencent daily source identifier.
+pub const TENCENT_SOURCE: &str = "tencent";
 /// Allowed adjustment values message shared across core and SQL bindings.
 pub const ALLOWED_ADJUSTMENTS_MSG: &str = "allowed values: 'none', 'qfq', 'hfq'";
 
@@ -75,18 +81,95 @@ impl Adjustment {
     }
 }
 
-pub fn validate_source(source: &str) -> Result<(), DuckAkiError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DailySource {
+    Eastmoney,
+    Tencent,
+}
+
+impl DailySource {
+    pub fn parse(source: &str) -> Result<Self, DuckAkiError> {
+        validate_delivered_source("stock_daily", source)?;
+        match source {
+            SUPPORTED_SOURCE => Ok(Self::Eastmoney),
+            TENCENT_SOURCE => Ok(Self::Tencent),
+            _ => Err(DuckAkiError::Internal(format!(
+                "delivered stock_daily source '{source}' has no adapter"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Eastmoney => SUPPORTED_SOURCE,
+            Self::Tencent => TENCENT_SOURCE,
+        }
+    }
+}
+
+fn validate_non_empty_source(source: &str) -> Result<(), DuckAkiError> {
     if source.is_empty() {
         return Err(DuckAkiError::InvalidArgument(
             "source parameter is required and cannot be empty".to_string(),
         ));
     }
-    if source != SUPPORTED_SOURCE {
+    Ok(())
+}
+
+/// Validate a source against the single static capability declaration for `dataset`.
+pub fn validate_delivered_source(dataset: &str, source: &str) -> Result<(), DuckAkiError> {
+    validate_non_empty_source(source)?;
+    if is_capability_delivered(dataset, source) {
+        return Ok(());
+    }
+    let allowed: Vec<&str> = DELIVERED_CAPABILITIES
+        .iter()
+        .filter(|capability| capability.dataset == dataset)
+        .map(|capability| capability.source)
+        .collect();
+    if allowed.is_empty() {
         return Err(DuckAkiError::InvalidArgument(format!(
-            "unsupported source '{source}', currently only '{SUPPORTED_SOURCE}' is supported"
+            "{dataset} source '{source}' is not delivered by this build"
         )));
     }
-    Ok(())
+    let formatted = allowed
+        .iter()
+        .map(|item| format!("'{item}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(DuckAkiError::InvalidArgument(format!(
+        "unsupported {dataset} source '{source}', allowed: {formatted}"
+    )))
+}
+
+/// Validate the stock-list source against delivered capabilities.
+pub fn validate_source(source: &str) -> Result<(), DuckAkiError> {
+    validate_delivered_source("stock_list", source)
+}
+
+/// Validate a source accepted by the stock-daily entry point against delivered capabilities.
+pub fn validate_daily_source(source: &str) -> Result<(), DuckAkiError> {
+    validate_delivered_source("stock_daily", source)
+}
+
+/// Validate the inclusive natural-day range shared by networked stock entries.
+pub fn validate_date_range(
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+) -> Result<i64, DuckAkiError> {
+    if start_date > end_date {
+        return Err(DuckAkiError::InvalidArgument(format!(
+            "start_date ({start_date}) must be <= end_date ({end_date})"
+        )));
+    }
+
+    let days = (end_date - start_date).num_days() + 1;
+    if days > MAX_DATE_RANGE_DAYS {
+        return Err(DuckAkiError::LimitExceeded(format!(
+            "date range from {start_date} to {end_date} exceeds {MAX_DATE_RANGE_DAYS} days limit: got {days} days"
+        )));
+    }
+    Ok(days)
 }
 
 pub fn is_stock_segment(market: &str, code: &str) -> bool {
@@ -182,21 +265,9 @@ impl DailyRequest {
         let symbol = symbol.into();
         let source = source.into();
 
-        validate_source(&source)?;
+        validate_daily_source(&source)?;
         validate_stock_symbol(&symbol)?;
-
-        if start_date > end_date {
-            return Err(DuckAkiError::InvalidArgument(format!(
-                "start_date ({start_date}) must be <= end_date ({end_date})"
-            )));
-        }
-
-        let days = (end_date - start_date).num_days() + 1;
-        if days > MAX_DATE_RANGE_DAYS {
-            return Err(DuckAkiError::LimitExceeded(format!(
-                "date range from {start_date} to {end_date} exceeds {MAX_DATE_RANGE_DAYS} days limit: got {days} days"
-            )));
-        }
+        validate_date_range(start_date, end_date)?;
 
         Ok(Self {
             symbol,
@@ -334,6 +405,136 @@ impl FetchBatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockTradeRequest {
+    pub symbol: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    pub source: String,
+}
+
+impl BlockTradeRequest {
+    pub fn new(
+        symbol: impl Into<String>,
+        start_date: NaiveDate,
+        end_date: NaiveDate,
+        source: impl Into<String>,
+    ) -> Result<Self, DuckAkiError> {
+        let symbol = symbol.into();
+        let source = source.into();
+        validate_delivered_source("stock_block_trades", &source)?;
+        validate_stock_symbol(&symbol)?;
+        let (market, code) = symbol.split_at(2);
+        if !matches!(market, "sh" | "sz") || (market == "sh" && code.starts_with("689")) {
+            return Err(DuckAkiError::InvalidArgument(format!(
+                "unsupported block-trade symbol '{symbol}', only Shanghai and Shenzhen A shares are supported"
+            )));
+        }
+        validate_date_range(start_date, end_date)?;
+        Ok(Self {
+            symbol,
+            start_date,
+            end_date,
+            source,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockTradeRecord {
+    pub symbol: String,
+    pub trade_date: NaiveDate,
+    pub deal_price: f64,
+    pub volume_shares: i64,
+    pub amount: f64,
+    pub premium_ratio: Option<f64>,
+    pub buyer_branch: Option<String>,
+    pub seller_branch: Option<String>,
+    pub currency: String,
+    pub source: String,
+    pub fetched_at_micros: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockTradeBatch {
+    pub records: Vec<BlockTradeRecord>,
+    pub fetched_at_micros: i64,
+}
+
+impl BlockTradeBatch {
+    pub fn validate_and_create(
+        records: Vec<BlockTradeRecord>,
+        request: &BlockTradeRequest,
+        fetched_at_micros: i64,
+    ) -> Result<Self, DuckAkiError> {
+        Self::validate_and_create_inner(records, request, fetched_at_micros, None)
+    }
+
+    pub fn validate_and_create_with_deadline(
+        records: Vec<BlockTradeRecord>,
+        request: &BlockTradeRequest,
+        fetched_at_micros: i64,
+        deadline: Instant,
+    ) -> Result<Self, DuckAkiError> {
+        Self::validate_and_create_inner(records, request, fetched_at_micros, Some(deadline))
+    }
+
+    fn validate_and_create_inner(
+        records: Vec<BlockTradeRecord>,
+        request: &BlockTradeRequest,
+        fetched_at_micros: i64,
+        deadline: Option<Instant>,
+    ) -> Result<Self, DuckAkiError> {
+        if records.len() > MAX_BLOCK_TRADE_RECORDS {
+            return Err(DuckAkiError::LimitExceeded(format!(
+                "block-trade record count {} exceeds maximum {MAX_BLOCK_TRADE_RECORDS}",
+                records.len()
+            )));
+        }
+        for record in &records {
+            if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                return Err(DuckAkiError::SourceAccess(format!(
+                    "[{}] request deadline exceeded during batch validation",
+                    request.source
+                )));
+            }
+            if record.symbol != request.symbol
+                || record.source != request.source
+                || record.currency != "CNY"
+                || record.trade_date < request.start_date
+                || record.trade_date > request.end_date
+            {
+                return Err(DuckAkiError::SourceData(format!(
+                    "[{}] block-trade record identity or range does not match the request",
+                    request.source
+                )));
+            }
+            if !record.deal_price.is_finite()
+                || record.deal_price <= 0.0
+                || record.volume_shares <= 0
+                || !record.amount.is_finite()
+                || record.amount <= 0.0
+                || record.premium_ratio.is_some_and(|value| !value.is_finite())
+            {
+                return Err(DuckAkiError::SourceData(format!(
+                    "[{}] invalid block-trade value on {}",
+                    request.source, record.trade_date
+                )));
+            }
+        }
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(DuckAkiError::SourceAccess(format!(
+                "[{}] request deadline exceeded during batch validation",
+                request.source
+            )));
+        }
+        Ok(Self {
+            records,
+            fetched_at_micros,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListRequest {
     pub source: String,
 }
@@ -363,24 +564,58 @@ pub struct Capability {
     pub description: &'static str,
 }
 
-#[cfg(not(feature = "delivered-eastmoney"))]
-pub static DELIVERED_CAPABILITIES: &[Capability] = &[];
-
-#[cfg(feature = "delivered-eastmoney")]
 pub static DELIVERED_CAPABILITIES: &[Capability] = &[
+    #[cfg(feature = "delivered-eastmoney")]
     Capability {
         dataset: "stock_daily",
         function_name: "aki_stock_daily",
         source: SUPPORTED_SOURCE,
         description: "沪深北 A 股历史日线；adjust 可选 none/qfq/hfq；最多 366 自然日",
     },
+    #[cfg(feature = "delivered-tencent-daily")]
+    Capability {
+        dataset: "stock_daily",
+        function_name: "aki_stock_daily",
+        source: TENCENT_SOURCE,
+        description: "腾讯沪深北 A 股历史日线；adjust 可选 none/qfq/hfq；最多 366 自然日",
+    },
+    #[cfg(feature = "delivered-eastmoney")]
     Capability {
         dataset: "stock_list",
         function_name: "aki_stock_list",
         source: SUPPORTED_SOURCE,
         description: "沪深北 A 股代码与名称快照；含来源仍列出的退市股票",
     },
+    #[cfg(feature = "delivered-eastmoney-block-trades")]
+    Capability {
+        dataset: "stock_block_trades",
+        function_name: "aki_stock_block_trades",
+        source: SUPPORTED_SOURCE,
+        description: "沪深 A 股东方财富逐笔大宗交易；最多 366 自然日",
+    },
 ];
+
+pub fn is_capability_delivered(dataset: &str, source: &str) -> bool {
+    DELIVERED_CAPABILITIES
+        .iter()
+        .any(|capability| capability.dataset == dataset && capability.source == source)
+}
+
+pub(crate) fn fetch_and_validate_daily(
+    request: &DailyRequest,
+) -> Result<FetchBatch, DuckAkiError> {
+    match DailySource::parse(&request.source)? {
+        DailySource::Eastmoney => crate::eastmoney::fetch_and_validate(request),
+        DailySource::Tencent => crate::tencent::fetch_and_validate(request),
+    }
+}
+
+pub(crate) fn fetch_and_validate_block_trades(
+    request: &BlockTradeRequest,
+) -> Result<BlockTradeBatch, DuckAkiError> {
+    validate_delivered_source("stock_block_trades", &request.source)?;
+    crate::eastmoney_block::fetch_and_validate(request)
+}
 
 #[cfg(test)]
 mod tests {
@@ -478,13 +713,64 @@ mod tests {
 
     #[test]
     fn test_capabilities_configuration() {
-        #[cfg(not(feature = "delivered-eastmoney"))]
-        assert!(DELIVERED_CAPABILITIES.is_empty());
-        #[cfg(feature = "delivered-eastmoney")]
-        {
-            assert_eq!(DELIVERED_CAPABILITIES.len(), 2);
-            assert_eq!(DELIVERED_CAPABILITIES[0].dataset, "stock_daily");
-            assert_eq!(DELIVERED_CAPABILITIES[1].dataset, "stock_list");
+        let expected_count = 2 * cfg!(feature = "delivered-eastmoney") as usize
+            + cfg!(feature = "delivered-tencent-daily") as usize
+            + cfg!(feature = "delivered-eastmoney-block-trades") as usize;
+        assert_eq!(DELIVERED_CAPABILITIES.len(), expected_count);
+
+        let mut keys = HashSet::new();
+        for capability in DELIVERED_CAPABILITIES {
+            assert!(keys.insert((capability.dataset, capability.source)));
+        }
+        assert_eq!(
+            is_capability_delivered("stock_daily", "tencent"),
+            cfg!(feature = "delivered-tencent-daily")
+        );
+        assert_eq!(
+            is_capability_delivered("stock_block_trades", SUPPORTED_SOURCE),
+            cfg!(feature = "delivered-eastmoney-block-trades")
+        );
+    }
+
+    #[test]
+    fn test_sources_are_validated_per_entry() {
+        let day = NaiveDate::from_ymd_opt(2024, 1, 5).unwrap();
+        assert_eq!(
+            DailyRequest::new("sh689009", day, day, "tencent").is_ok(),
+            cfg!(feature = "delivered-tencent-daily")
+        );
+        assert!(DailyRequest::new("sh689009", day, day, "akshare").is_err());
+        assert!(ListRequest::new("tencent").is_err());
+    }
+
+    #[test]
+    fn block_trade_request_reuses_date_rules_and_restricts_sources_and_markets() {
+        let day = NaiveDate::from_ymd_opt(2024, 1, 5).unwrap();
+        assert_eq!(
+            BlockTradeRequest::new("sh688981", day, day, "eastmoney").is_ok(),
+            cfg!(feature = "delivered-eastmoney-block-trades")
+        );
+        assert_eq!(
+            BlockTradeRequest::new("sz000001", day, day, "eastmoney").is_ok(),
+            cfg!(feature = "delivered-eastmoney-block-trades")
+        );
+        for symbol in ["sh689009", "bj920599", "sh123456"] {
+            assert!(BlockTradeRequest::new(symbol, day, day, "eastmoney").is_err());
+        }
+        assert!(BlockTradeRequest::new("sh600519", day, day, "tencent").is_err());
+
+        let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2024, 12, 31).unwrap();
+        assert_eq!(
+            BlockTradeRequest::new("sz000001", start, end, "eastmoney").is_ok(),
+            cfg!(feature = "delivered-eastmoney-block-trades")
+        );
+        if cfg!(feature = "delivered-eastmoney-block-trades") {
+            let too_long = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+            assert!(matches!(
+                BlockTradeRequest::new("sz000001", start, too_long, "eastmoney"),
+                Err(DuckAkiError::LimitExceeded(_))
+            ));
         }
     }
 }

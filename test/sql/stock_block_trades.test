@@ -1,0 +1,130 @@
+# name: test/sql/stock_block_trades.test
+# description: SQL contract tests for aki_stock_block_trades table function
+# group: [duckaki]
+
+require duckaki
+
+# 1. Exact 11-column schema contract: order, name, and type
+query IIIIII
+DESCRIBE SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+symbol	VARCHAR	YES	NULL	NULL	NULL
+trade_date	DATE	YES	NULL	NULL	NULL
+deal_price	DOUBLE	YES	NULL	NULL	NULL
+volume_shares	BIGINT	YES	NULL	NULL	NULL
+amount	DOUBLE	YES	NULL	NULL	NULL
+premium_ratio	DOUBLE	YES	NULL	NULL	NULL
+buyer_branch	VARCHAR	YES	NULL	NULL	NULL
+seller_branch	VARCHAR	YES	NULL	NULL	NULL
+currency	VARCHAR	YES	NULL	NULL	NULL
+source	VARCHAR	YES	NULL	NULL	NULL
+fetched_at	TIMESTAMP WITH TIME ZONE	YES	NULL	NULL	NULL
+
+# 2. Lower-case Shanghai and Shenzhen A-share segments bind without fetching
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_block_trades('sh600000', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney')
+);
+----
+11
+
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney')
+);
+----
+11
+
+# 3. An explicit supported source is required
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source=NULL);
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+# 4. Unsupported and out-of-scope symbols are rejected during bind
+statement error
+SELECT * FROM aki_stock_block_trades('sh123456', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('sh689001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('bj920992', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('bj832317', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('SH600000', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+statement error
+SELECT * FROM aki_stock_block_trades('600000', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+# 5. Reversed dates are rejected during bind
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-10', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_INVALID_ARGUMENT
+
+# 6. Single-day and inclusive 366-day windows bind successfully
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-01', source='eastmoney')
+);
+----
+11
+
+query I
+SELECT count(*) FROM (
+    DESCRIBE SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-12-31', source='eastmoney')
+);
+----
+11
+
+# 7. Inclusive 367-day window is rejected during bind
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2025-01-01', source='eastmoney');
+----
+DUCKAKI_LIMIT_EXCEEDED
+
+# 8. The stock-daily adjustment argument is not accepted by this entry point
+statement error
+SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney', adjust='none');
+----
+adjust
+
+# 9. Disabling external access rejects the bind before any source request
+statement ok
+SET enable_external_access=false;
+
+statement error
+DESCRIBE SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');
+----
+DUCKAKI_EXTERNAL_ACCESS_DISABLED

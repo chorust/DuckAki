@@ -11,11 +11,11 @@ DuckAki 是一个纯 Rust 编写的 DuckDB 原生 C API 扩展，支持在 DuckD
 ## Features
 
 - **原生扩展**：使用 Rust 和 DuckDB C API 实现，直接在 DuckDB 中运行。
-- **标准 SQL 表函数**：提供 `aki_datasets()`、`aki_stock_daily()`（12 列固定结构，支持 `none` / `qfq` / `hfq` 复权）与 `aki_stock_list()`。
+- **标准 SQL 表函数**：默认交付 `aki_datasets()`、`aki_stock_daily()`（12 列固定结构，支持 `none` / `qfq` / `hfq` 复权；腾讯是已核验的显式来源）、`aki_stock_list()` 与 `aki_stock_block_trades()`。
 - **宿主安全边界**：Bind 阶段零网络请求；`SET enable_external_access=false` 会阻断所有联网函数（`aki_datasets()` 保持离线可用）；执行阶段复检访问策略，回调 panic 与错误隔离，返回明确错误码（`DUCKAKI_*`）。
 - **多版本与多平台发布**：[GitHub Releases](https://github.com/chorust/DuckAki/releases) 提供 **DuckDB v1.5.4 / v1.5.5 / v1.5.6 / v2.0.0** × **Linux glibc x86_64 / ARM64、macOS Intel / Apple Silicon** 共 16 组预编译产物。
 
-> **范围与验证说明**：当前仅注册 `aki_datasets()`、`aki_stock_daily()`、`aki_stock_list()`。ETF 与指数功能已移出产品范围（Eastmoney 历史 `f56/f57` 原始字段证据未核验，详见[研究笔记](specs/002-adjust-datasets-release/research.md)）。完整接口契约见[接口与数据合同](docs/spec.md)，验证记录见[验收报告](docs/validation/acceptance.md)。
+> **范围与验证说明**：默认交付包含 `aki_datasets()`、东方财富与腾讯日线、`aki_stock_list()` 和沪深 A 股大宗交易。大宗交易逐笔已与交易所披露对照；Eastmoney 同一报表中的 `PREMIUM_RATIO` 原始 JSON `null` 已核实。该缺失样本属于 REIT，不属于函数支持的股票代码段；全历史扫描中 335,496 条受支持股票记录没有可空字段缺失值。解析器对 `null` 的处理通过离线回归。ETF 与指数功能已移出产品范围（Eastmoney 历史 `f56/f57` 原始字段证据未核验，详见[研究笔记](specs/002-adjust-datasets-release/research.md)）。完整接口契约见[接口与数据合同](docs/spec.md)，验证记录见[验收报告](docs/validation/acceptance.md)与[G2 来源记录](docs/validation/g2-source.md)。
 
 ## Install
 
@@ -31,7 +31,7 @@ PRAGMA platform;
 Release 资产文件名带有版本和平台后缀，不能直接把 GitHub URL 或 ZIP 传给 `INSTALL`；请先下载 `.duckdb_extension.gz` 并解压为标准文件名 `duckaki.duckdb_extension`：
 
 ```bash
-DUCKAKI_VERSION=v0.2.0
+DUCKAKI_VERSION=v0.3.0
 DUCKDB_VERSION=$(duckdb -list -noheader :memory: "SELECT version();")
 PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ASSET="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.duckdb_extension.gz"
@@ -56,7 +56,7 @@ SELECT * FROM aki_datasets();
 <summary>可选：下载 ZIP 并校验 SHA256SUMS</summary>
 
 ```bash
-DUCKAKI_VERSION=v0.2.0
+DUCKAKI_VERSION=v0.3.0
 DUCKDB_VERSION=$(duckdb -list -noheader :memory: "SELECT version();")
 PLATFORM=$(duckdb -list -noheader :memory: "PRAGMA platform;")
 ZIP="duckaki-${DUCKAKI_VERSION}-duckdb-${DUCKDB_VERSION}-${PLATFORM}.zip"
@@ -106,6 +106,33 @@ SELECT
 FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-10', source='eastmoney', adjust='qfq')
 ORDER BY trade_date ASC;
 ```
+
+### 腾讯日线与个股大宗交易
+
+腾讯日线与个股大宗交易均已通过来源核验并由默认构建开放。个股大宗交易逐笔记录已与交易所披露对照；同一报表的 `PREMIUM_RATIO: null` 已在 REIT 样本上核实，全历史扫描中受支持股票未观察到可空字段缺失值，详见 [G2 来源记录](docs/validation/g2-source.md#additional-all-market-nullable-scans-2026-12-16)。
+
+腾讯日线沿用 `aki_stock_daily` 的 12 列结构，必须显式选择 `source='tencent'`，并可指定 `adjust='none'|'qfq'|'hfq'`：
+
+```sql
+SELECT symbol, trade_date, open, high, low, close, volume_shares, amount,
+       currency, source, adjustment, fetched_at
+FROM aki_stock_daily('sh600000', DATE '2024-01-01', DATE '2024-01-10',
+                     source='tencent', adjust='none')
+ORDER BY trade_date;
+```
+
+腾讯日线支持已配置的沪深北 A 股代码段，价格为人民币元/股、成交量为股或存托凭证份数、成交额为人民币元。`sh689` 是存托凭证，成交量表示凭证份数而非底层股票股数。
+
+个股大宗交易使用东方财富来源，按沪深 A 股代码与闭区间日期逐笔查询：
+
+```sql
+SELECT *
+FROM aki_stock_block_trades('sh600000', DATE '2024-01-01', DATE '2024-01-31',
+                            source='eastmoney')
+ORDER BY trade_date, symbol;
+```
+
+结果固定 11 列，依次为 `symbol`, `trade_date`, `deal_price`, `volume_shares`, `amount`, `premium_ratio`, `buyer_branch`, `seller_branch`, `currency`, `source`, `fetched_at`。成交价为人民币元/股、成交量为股、成交额为人民币元，折溢价为有符号比例。大宗交易只支持沪深 A 股，不包括北交所、`sh689` 存托凭证、B 股、基金或其他非沪深 A 股证券。
 
 ### 查询 A 股全市场代码列表
 
@@ -194,8 +221,11 @@ duckdb -unsigned -c "LOAD './build/release/extension/duckaki/duckaki.duckdb_exte
 
 ## Limitations
 
-- **标的与来源**：联网函数必须显式指定 `source='eastmoney'`。股票代码须为 2 位小写市场前缀 + 6 位数字（`sh` 600/601/603/605/688/689、`sz` 000/001/002/003/300/301/302、`bj` 920；北交所旧段 `43/83/87/88` 在请求前拒绝）。
-- **日期上限**：`aki_stock_daily` 单次查询最多 366 个自然日，超限返回 `DUCKAKI_LIMIT_EXCEEDED`。
-- **单位与复权**：股票成交量按来源“手”× 100 输出为股；前复权价格由上游计算，会随未来除权除息事件漂移，如需稳定复现请物化为 Parquet 并保留 `fetched_at`。
+- **标的与来源**：联网函数必须显式指定来源。日线支持 `source='eastmoney'`；腾讯日线 `source='tencent'` 仅在该来源核验通过并由构建开放后可用。日线支持沪深北 A 股代码段（`sh` 600/601/603/605/688/689、`sz` 000/001/002/003/300/301/302、`bj` 920；北交所旧段 `43/83/87/88` 在请求前拒绝）。`aki_stock_list` 仅支持东方财富。个股大宗交易要求 `source='eastmoney'`，仅支持沪深 A 股；排除北交所及其他非沪深 A 股证券，包括 `sh689` 存托凭证、B 股和基金。
+- **日期上限**：日线与大宗交易的日期区间均为首尾包含，最多 366 个自然日；单日查询有效，超限在请求前返回 `DUCKAKI_LIMIT_EXCEEDED`。
+- **日线单位与复权**：价格为人民币元/股，成交额为人民币元。腾讯 `sh688`、`sh689` 原始成交量已是股数或存托凭证份数；其他支持代码按来源“手”× 100 转为股。`sh689` 的数量是存托凭证份数，不是底层股票股数，价格为人民币元/份。前复权价格由上游计算，会随未来除权除息事件漂移；如需稳定复现请物化为 Parquet 并保留 `fetched_at`。
+- **大宗交易字段**：成交价为人民币元/股、成交量为股、成交额为人民币元；`premium_ratio` 是有符号比例，`0.01` 表示溢价 1%，负值表示折价。来源明确未披露时，折溢价和买卖营业部字段保留为 `NULL`；不以去重方式合并相同披露值的多笔成交。
+- **失败与完整性**：来源确认有效区间无记录时返回保留结构的零行结果。来源访问失败、必要字段无效或缺失、覆盖不完整或分页/分段计数矛盾时，整批失败，不返回部分结果；不会自动切换来源。大宗交易每次扫描受 30 秒、63 次逻辑请求和 4,096 条记录上限约束，超限返回错误。
 - **外部访问控制**：在 DuckDB 中设置 `SET enable_external_access=false` 时，联网函数在 bind/init 阶段直接返回 `DUCKAKI_EXTERNAL_ACCESS_DISABLED`。
 - **开源许可与数据归属**：代码采用 [Apache-2.0](LICENSE) 许可。行情数据由用户端直接向数据源请求，扩展产物本身不包含任何行情数据。
+

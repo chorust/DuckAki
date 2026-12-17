@@ -15,6 +15,8 @@ import duckdb
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
 G1_FIXTURE_PATH = FIXTURES_DIR / "g1-response.json"
+TENCENT_FIXTURE_PATH = FIXTURES_DIR / "tencent_daily.json"
+BLOCK_TRADES_FIXTURE_PATH = FIXTURES_DIR / "eastmoney_block_trades.json"
 
 DEFAULT_EXT_PATH = (
     Path(__file__).resolve().parent.parent.parent
@@ -32,6 +34,7 @@ class MockServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         super().__init__(server_address, RequestHandlerClass)
         self.request_count = 0
         self.last_path = None
+        self.request_paths = []
         self.response_mode = "g1_normal"
         self.custom_body = None
         self.request_started = threading.Event()
@@ -49,6 +52,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.request_count += 1
             self.server.last_path = self.path
+            self.server.request_paths.append(self.path)
             mode = self.server.response_mode
             custom_body = self.server.custom_body
         self.server.request_started.set()
@@ -79,7 +83,7 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                         self.wfile.flush()
                         time.sleep(0.03)
                 self.server.response_completed_at = time.time()
-            except OSError:
+            except BrokenPipeError:
                 return
             return
 
@@ -119,7 +123,10 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(payload)))
                     self.end_headers()
-                    self.wfile.write(payload)
+                    try:
+                        self.wfile.write(payload)
+                    except BrokenPipeError:
+                        return
                     return
                 payload = json.dumps(page).encode("utf-8")
             else:
@@ -129,6 +136,37 @@ class MockHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            return
+
+        if mode == "block_fixture":
+            import re
+            import urllib.parse
+
+            parsed = urllib.parse.urlparse(self.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            filter_value = query.get("filter", [""])[0]
+            start_match = re.search(r"TRADE_DATE>='(\d{4}-\d{2}-\d{2})'", filter_value)
+            end_match = re.search(r"TRADE_DATE<='(\d{4}-\d{2}-\d{2})'", filter_value)
+            scenario = custom_body
+            response = None
+            if start_match and end_match and isinstance(scenario, dict):
+                window = f"{start_match.group(1)}/{end_match.group(1)}"
+                response = scenario.get("response")
+                if response is None:
+                    response = scenario.get("responses_by_window", {}).get(window)
+            if response is None:
+                self.send_response(500)
+                payload = b'{"error":"missing synthetic block-trade response"}'
+            else:
+                self.send_response(200)
+                payload = json.dumps(response).encode("utf-8")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            try:
+                self.wfile.write(payload)
+            except BrokenPipeError:
+                return
             return
 
         if mode == "large_headers":
@@ -280,6 +318,7 @@ class TestDuckAkiBase(unittest.TestCase):
         with self.server.lock:
             self.server.request_count = 0
             self.server.last_path = None
+            self.server.request_paths = []
             self.server.response_mode = "g1_normal"
             self.server.custom_body = None
             self.server.response_completed_at = None
@@ -300,19 +339,19 @@ class TestG1EngineSafety(TestDuckAkiBase):
     def test_extension_load_and_datasets(self):
         """Extension loads and aki_datasets() works without network requests."""
         con = self.get_connection()
-        res = con.execute("SELECT * FROM aki_datasets() ORDER BY dataset;").fetchall()
-        self.assertEqual(len(res), 2)
+        res = con.execute(
+            "SELECT * FROM aki_datasets() ORDER BY dataset, source;"
+        ).fetchall()
         self.assertEqual(
-            [row[0] for row in res],
-            ["stock_daily", "stock_list"],
+            [(row[0], row[1], row[2]) for row in res],
+            [
+                ("stock_block_trades", "aki_stock_block_trades", "eastmoney"),
+                ("stock_daily", "aki_stock_daily", "eastmoney"),
+                ("stock_daily", "aki_stock_daily", "tencent"),
+                ("stock_list", "aki_stock_list", "eastmoney"),
+            ],
         )
-        self.assertEqual(
-            [row[1] for row in res],
-            ["aki_stock_daily", "aki_stock_list"],
-        )
-        for row in res:
-            self.assertEqual(row[2], "eastmoney")
-            self.assertTrue(row[3])
+        self.assertTrue(all(row[3] for row in res))
         self.assertEqual(self.server.request_count, 0)
 
     def test_zero_network_during_bind_phase(self):
@@ -353,7 +392,9 @@ class TestG1EngineSafety(TestDuckAkiBase):
         con.execute("SET enable_external_access=false;")
         queries = [
             "SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');",
+            "SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='tencent');",
             "SELECT * FROM aki_stock_list(source='eastmoney');",
+            "SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');",
         ]
         for query in queries:
             with self.subTest(query=query):
@@ -361,7 +402,7 @@ class TestG1EngineSafety(TestDuckAkiBase):
                     con.execute(query).fetchall()
                 self.assertIn("DUCKAKI_EXTERNAL_ACCESS_DISABLED", str(ctx.exception))
         self.assertEqual(self.server.request_count, 0)
-        self.assertEqual(con.execute("SELECT count(*) FROM aki_datasets();").fetchone()[0], 2)
+        self.assertEqual(con.execute("SELECT count(*) FROM aki_datasets();").fetchone()[0], 4)
 
     def test_prepare_then_disable_external_access_blocks_execution(self):
         """Prepared statement bound before disabling external access must be blocked at execution time."""
@@ -370,15 +411,19 @@ class TestG1EngineSafety(TestDuckAkiBase):
         con.execute(
             "PREPARE stmt_check AS SELECT * FROM aki_stock_daily('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');"
         )
+        con.execute(
+            "PREPARE block_stmt_check AS SELECT * FROM aki_stock_block_trades('sz000001', DATE '2024-01-01', DATE '2024-01-05', source='eastmoney');"
+        )
         self.assertEqual(self.server.request_count, 0)
 
         # Now disable external access prior to execute
         con.execute("SET enable_external_access=false;")
 
-        with self.assertRaises(Exception) as ctx:
-            con.execute("EXECUTE stmt_check;").fetchall()
-        err_msg = str(ctx.exception)
-        self.assertIn("DUCKAKI_EXTERNAL_ACCESS_DISABLED", err_msg)
+        for statement in ("EXECUTE stmt_check;", "EXECUTE block_stmt_check;"):
+            with self.subTest(statement=statement):
+                with self.assertRaises(Exception) as ctx:
+                    con.execute(statement).fetchall()
+                self.assertIn("DUCKAKI_EXTERNAL_ACCESS_DISABLED", str(ctx.exception))
         self.assertEqual(self.server.request_count, 0)
 
     def test_host_resilience_after_error(self):
@@ -853,14 +898,18 @@ class TestUserStory3Datasets(TestDuckAkiBase):
             elapsed = time.perf_counter() - t0
             timings.append(elapsed)
             self.assertLess(elapsed, 2.0, f"Query took {elapsed}s >= 2.0s")
-            self.assertEqual(len(rows), 2)
-            datasets = {row[0]: row for row in rows}
-            self.assertEqual(sorted(datasets), ["stock_daily", "stock_list"])
-            for row in rows:
-                self.assertEqual(row[2], "eastmoney")
-                self.assertIn("366", row[3]) if row[0] != "stock_list" else None
-            self.assertIn("qfq", datasets["stock_daily"][3])
-            self.assertIn("退市", datasets["stock_list"][3])
+            capabilities = {(row[0], row[2]): row for row in rows}
+            expected = {
+                ("stock_block_trades", "eastmoney"),
+                ("stock_daily", "eastmoney"),
+                ("stock_daily", "tencent"),
+                ("stock_list", "eastmoney"),
+            }
+            self.assertEqual(set(capabilities), expected)
+            self.assertIn("qfq", capabilities[("stock_daily", "eastmoney")][3])
+            self.assertIn("qfq", capabilities[("stock_daily", "tencent")][3])
+            self.assertIn("退市", capabilities[("stock_list", "eastmoney")][3])
+            self.assertIn("366", capabilities[("stock_block_trades", "eastmoney")][3])
 
         # Strictly 0 network requests
         self.assertEqual(self.server.request_count, 0)
@@ -870,8 +919,337 @@ class TestUserStory3Datasets(TestDuckAkiBase):
         con = self.get_connection()
         con.execute("SET enable_external_access=false;")
         rows = con.execute("SELECT * FROM aki_datasets();").fetchall()
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows), 4)
         self.assertEqual(self.server.request_count, 0)
+
+
+class TestEastmoneyBlockTrades(TestDuckAkiBase):
+    """Loopback coverage for bounded Eastmoney block-trade queries."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.previous_block_endpoint = os.environ.get(
+            "DUCKAKI_TEST_BLOCK_TRADE_ENDPOINT"
+        )
+        os.environ["DUCKAKI_TEST_BLOCK_TRADE_ENDPOINT"] = (
+            f"http://127.0.0.1:{cls.server_port}/block"
+        )
+        cls.block_fixtures = json.loads(
+            BLOCK_TRADES_FIXTURE_PATH.read_text(encoding="utf-8")
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            super().tearDownClass()
+        finally:
+            if cls.previous_block_endpoint is None:
+                os.environ.pop("DUCKAKI_TEST_BLOCK_TRADE_ENDPOINT", None)
+            else:
+                os.environ["DUCKAKI_TEST_BLOCK_TRADE_ENDPOINT"] = (
+                    cls.previous_block_endpoint
+                )
+
+    def use_block_fixture(self, name):
+        with self.server.lock:
+            self.server.request_count = 0
+            self.server.last_path = None
+            self.server.request_paths = []
+            self.server.response_mode = "block_fixture"
+            self.server.custom_body = self.block_fixtures[name]
+            self.server.request_started.clear()
+            self.server.body_started.clear()
+
+    def block_query(self, fixture_name):
+        request = self.block_fixtures[fixture_name]["request"]
+        return (
+            "SELECT * FROM aki_stock_block_trades("
+            f"'{request['symbol']}', DATE '{request['start_date']}', "
+            f"DATE '{request['end_date']}', source='eastmoney')"
+        )
+
+    def assert_block_requests(self, symbol, expected_windows=None, bounds=None):
+        import re
+        import urllib.parse
+
+        paths = self.server.request_paths
+        self.assertEqual(self.server.request_count, len(paths))
+        observed_windows = []
+        market = "SH" if symbol.startswith("sh") else "SZ"
+        identity = f'(SECUCODE="{symbol[2:]}.{market}")(SECURITY_TYPE_WEB="1")'
+        required_columns = {
+            "TRADE_DATE",
+            "SECURITY_CODE",
+            "SECUCODE",
+            "SECURITY_TYPE_WEB",
+            "DEAL_PRICE",
+            "DEAL_VOLUME",
+            "DEAL_AMT",
+            "PREMIUM_RATIO",
+            "BUYER_NAME",
+            "SELLER_NAME",
+        }
+
+        for path in paths:
+            parsed = urllib.parse.urlparse(path)
+            query = urllib.parse.parse_qs(parsed.query)
+            self.assertEqual(parsed.path, "/block")
+            self.assertEqual(query.get("reportName"), ["RPT_DATA_BLOCKTRADE"])
+            self.assertEqual(query.get("source"), ["WEB"])
+            self.assertEqual(query.get("client"), ["WEB"])
+            self.assertEqual(query.get("sortColumns"), ["TRADE_DATE,DAILY_RANK"])
+            self.assertEqual(query.get("sortTypes"), ["1,1"])
+            self.assertEqual(query.get("pageNumber"), ["1"])
+            self.assertEqual(query.get("pageSize"), ["100"])
+            self.assertTrue(required_columns.issubset(set(query["columns"][0].split(","))))
+
+            filter_value = query["filter"][0]
+            self.assertTrue(filter_value.startswith(identity), filter_value)
+            start_match = re.search(
+                r"TRADE_DATE>='(\d{4}-\d{2}-\d{2})'", filter_value
+            )
+            end_match = re.search(
+                r"TRADE_DATE<='(\d{4}-\d{2}-\d{2})'", filter_value
+            )
+            self.assertIsNotNone(start_match, filter_value)
+            self.assertIsNotNone(end_match, filter_value)
+            start, end = start_match.group(1), end_match.group(1)
+            self.assertLessEqual(start, end)
+            if bounds is not None:
+                self.assertGreaterEqual(start, bounds[0])
+                self.assertLessEqual(end, bounds[1])
+            observed_windows.append((start, end))
+
+        if expected_windows is not None:
+            self.assertEqual(observed_windows, expected_windows)
+
+    def test_rows_units_nullable_fields_and_request_parameters(self):
+        self.use_block_fixture("ordinary_one_page")
+        con = self.get_connection()
+        rows = con.execute(
+            self.block_query("ordinary_one_page")
+            + " ORDER BY trade_date, buyer_branch"
+        ).fetchall()
+
+        self.assertEqual(len(rows), 3)
+        first = rows[0]
+        self.assertEqual(first[0], "sz000001")
+        self.assertEqual(first[1], date(2024, 1, 2))
+        self.assertAlmostEqual(first[2], 10.01)
+        self.assertEqual(first[3], 1001)
+        self.assertAlmostEqual(first[4], 10020.01)
+        self.assertAlmostEqual(first[5], -0.03)
+        self.assertEqual(first[6], "Synthetic buyer North")
+        self.assertEqual(first[7], "Synthetic seller West")
+        self.assertEqual(first[8:10], ("CNY", "eastmoney"))
+        self.assertIsNotNone(first[10])
+        self.assertEqual(rows[-1][1], date(2024, 1, 5))
+        self.assertIsNone(rows[-1][5])
+        self.assertIsNone(rows[-1][6])
+        self.assertIsNone(rows[-1][7])
+        self.assertEqual(
+            {row[10] for row in rows},
+            {first[10]},
+        )
+        self.assert_block_requests(
+            "sz000001",
+            expected_windows=[("2024-01-02", "2024-01-05")],
+        )
+
+    def test_verified_empty_response_returns_zero_rows(self):
+        self.use_block_fixture("verified_empty")
+        con = self.get_connection()
+
+        rows = con.execute(self.block_query("verified_empty")).fetchall()
+
+        self.assertEqual(rows, [])
+        self.assert_block_requests(
+            "sz000001",
+            expected_windows=[("2024-01-06", "2024-01-06")],
+        )
+
+    def test_split_result_validates_parent_and_child_counts(self):
+        self.use_block_fixture("multi_page_parent")
+        con = self.get_connection()
+
+        rows = con.execute(self.block_query("multi_page_parent")).fetchall()
+
+        self.assertEqual(len(rows), 101)
+        self.assert_block_requests(
+            "sz000001",
+            expected_windows=[
+                ("2024-01-02", "2024-01-03"),
+                ("2024-01-02", "2024-01-02"),
+                ("2024-01-03", "2024-01-03"),
+            ],
+        )
+
+    def test_identical_projected_trades_keep_their_multiplicity(self):
+        self.use_block_fixture("identical_projected_fields")
+        con = self.get_connection()
+
+        rows = con.execute(
+            self.block_query("identical_projected_fields")
+        ).fetchall()
+
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], rows[1])
+        self.assert_block_requests(
+            "sz000001",
+            expected_windows=[("2024-01-04", "2024-01-04")],
+        )
+
+    def test_output_larger_than_one_vector_is_complete(self):
+        fixture = self.block_fixtures["multi_vector_output"]
+        request = fixture["request"]
+        root_window = f"{request['start_date']}/{request['end_date']}"
+        expected_count = fixture["responses_by_window"][root_window]["result"]["count"]
+        self.use_block_fixture("multi_vector_output")
+        con = self.get_connection()
+
+        rows = con.execute(self.block_query("multi_vector_output")).fetchall()
+
+        self.assertEqual(len(rows), expected_count)
+        self.assertGreater(len(rows), 1024)
+        self.assertEqual({row[9] for row in rows}, {"eastmoney"})
+        self.assertEqual(len({row[10] for row in rows}), 1)
+        self.assert_block_requests(
+            "sz000001",
+            bounds=("2024-01-01", "2024-01-21"),
+        )
+
+    def test_bad_responses_fail_atomically_with_source_categories(self):
+        cases = (
+            ("malformed_empty_marker", "DUCKAKI_SOURCE_DATA", 1),
+            ("out_of_window_record", "DUCKAKI_SOURCE_DATA", 1),
+            ("page_metadata_contradiction", "DUCKAKI_SOURCE_DATA", 1),
+            ("child_count_drift", "DUCKAKI_SOURCE_DATA", 3),
+            ("one_day_over_page", "DUCKAKI_LIMIT_EXCEEDED", 1),
+        )
+        con = self.get_connection()
+
+        for fixture_name, expected_error, expected_requests in cases:
+            with self.subTest(fixture=fixture_name):
+                self.use_block_fixture(fixture_name)
+                returned_rows = []
+                caught = None
+                try:
+                    cursor = con.execute(self.block_query(fixture_name))
+                    while True:
+                        batch = cursor.fetchmany(32)
+                        if not batch:
+                            break
+                        returned_rows.extend(batch)
+                except Exception as error:
+                    caught = error
+
+                self.assertIsNotNone(caught, fixture_name)
+                self.assertIn(expected_error, str(caught))
+                self.assertEqual(returned_rows, [])
+                self.assertEqual(self.server.request_count, expected_requests)
+                self.assertEqual(
+                    self.server.request_count,
+                    len(self.server.request_paths),
+                )
+                request = self.block_fixtures[fixture_name]["request"]
+                expected_windows = [(request["start_date"], request["end_date"])]
+                if fixture_name == "child_count_drift":
+                    expected_windows.extend(
+                        [
+                            ("2024-01-02", "2024-01-02"),
+                            ("2024-01-03", "2024-01-03"),
+                        ]
+                    )
+                self.assert_block_requests(
+                    request["symbol"],
+                    expected_windows=expected_windows,
+                )
+
+    def test_describe_and_explain_do_not_fetch_block_trades(self):
+        con = self.get_connection()
+        query = (
+            "SELECT * FROM aki_stock_block_trades("
+            "'sz000001', DATE '2024-01-02', DATE '2024-01-05', "
+            "source='eastmoney')"
+        )
+
+        con.execute(f"DESCRIBE {query}").fetchall()
+        con.execute(f"EXPLAIN {query}").fetchall()
+
+        self.assertEqual(self.server.request_count, 0)
+
+    def test_interrupt_during_response_returns_no_partial_rows(self):
+        self.use_block_fixture("ordinary_one_page")
+        self.server.response_mode = "slow_body"
+        self.server.custom_body = json.dumps(
+            self.block_fixtures["ordinary_one_page"]["response"]
+        )
+        con = self.get_connection()
+        returned_rows = []
+        errors = []
+        query = self.block_query("ordinary_one_page")
+
+        def consume_query():
+            try:
+                cursor = con.execute(query)
+                while True:
+                    batch = cursor.fetchmany(32)
+                    if not batch:
+                        break
+                    returned_rows.extend(batch)
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=consume_query)
+        thread.start()
+        self.assertTrue(self.server.request_started.wait(2.0))
+        self.assertTrue(self.server.body_started.wait(2.0))
+        con.interrupt()
+        thread.join(timeout=4.0)
+
+        self.assertFalse(thread.is_alive(), "block-trade query should stop after interrupt")
+        self.assertTrue(errors, "block-trade query should fail after interrupt")
+        self.assertTrue(
+            any("Interrupt" in str(error) or "INTERRUPT" in str(error) for error in errors),
+            errors,
+        )
+        self.assertEqual(returned_rows, [])
+        self.assertEqual(self.server.request_count, 1)
+
+    def test_block_trades_join_to_eastmoney_daily_bars(self):
+        self.use_block_fixture("ordinary_one_page")
+        con = self.get_connection()
+        con.execute(
+            "CREATE TEMP TABLE block_sample AS "
+            + self.block_query("ordinary_one_page")
+        )
+        self.assert_block_requests(
+            "sz000001",
+            expected_windows=[("2024-01-02", "2024-01-05")],
+        )
+
+        self.server.response_mode = "custom"
+        self.server.custom_body = (FIXTURES_DIR / "stock_daily.json").read_text(
+            encoding="utf-8"
+        )
+        con.execute(
+            "CREATE TEMP TABLE daily_sample AS SELECT * FROM aki_stock_daily("
+            "'sz000001', DATE '2024-01-02', DATE '2024-01-05', "
+            "source='eastmoney')"
+        )
+        joined = con.execute(
+            "SELECT count(*), count(d.trade_date) "
+            "FROM block_sample b LEFT JOIN daily_sample d "
+            "USING (symbol, trade_date)"
+        ).fetchone()
+
+        self.assertEqual(joined, (3, 3))
+        self.assertEqual(self.server.request_count, 2)
+        self.assertEqual(
+            [path.partition("?")[0] for path in self.server.request_paths],
+            ["/block", "/kline"],
+        )
 
 
 class TestUserStory4SQLComposition(TestDuckAkiBase):
@@ -1399,6 +1777,286 @@ class TestUserStory4StockList(TestDuckAkiBase):
             else:
                 os.environ["DUCKAKI_TEST_TIMEOUT_MS"] = previous_timeout
 
+
+class TestTencentDaily(TestDuckAkiBase):
+    """Tencent daily source loopback contract coverage."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tencent_endpoint = f"http://127.0.0.1:{cls.server_port}/tencent"
+        cls.tencent_fixtures = json.loads(
+            TENCENT_FIXTURE_PATH.read_text(encoding="utf-8")
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.previous_tencent_endpoint = os.environ.get(
+            "DUCKAKI_TEST_TENCENT_ENDPOINT"
+        )
+        os.environ["DUCKAKI_TEST_TENCENT_ENDPOINT"] = self.tencent_endpoint
+
+    def tearDown(self):
+        if self.previous_tencent_endpoint is None:
+            os.environ.pop("DUCKAKI_TEST_TENCENT_ENDPOINT", None)
+        else:
+            os.environ["DUCKAKI_TEST_TENCENT_ENDPOINT"] = (
+                self.previous_tencent_endpoint
+            )
+
+    def use_fixture(self, key):
+        self.server.response_mode = "custom"
+        self.server.custom_body = json.dumps(self.tencent_fixtures[key])
+
+    def assert_tencent_request(self, symbol, start, end, adjust, request_number):
+        import urllib.parse
+
+        parsed = urllib.parse.urlparse(self.server.last_path)
+        self.assertEqual(parsed.path, "/tencent")
+        self.assertEqual(
+            urllib.parse.parse_qs(parsed.query, keep_blank_values=True),
+            {
+                "param": [
+                    f"{symbol},day,{start},{end},640,{'' if adjust == 'none' else adjust}"
+                ]
+            },
+        )
+        self.assertEqual(self.server.request_count, request_number)
+
+    def test_adjusted_daily_rows_match_12_column_contract_and_request(self):
+        cases = (
+            (
+                "none_day",
+                "none",
+                (10.00, 10.20, 9.90, 10.10),
+                101_000_000.0,
+            ),
+            (
+                "qfq_qfqday",
+                "qfq",
+                (8.00, 8.20, 7.90, 8.10),
+                81_000_000.0,
+            ),
+            (
+                "hfq_hfqday",
+                "hfq",
+                (120.00, 122.00, 119.00, 121.00),
+                1_210_000_000.0,
+            ),
+        )
+        con = self.get_connection()
+
+        for request_number, (fixture_key, adjust, prices, amount) in enumerate(
+            cases, start=1
+        ):
+            with self.subTest(adjust=adjust):
+                self.use_fixture(fixture_key)
+                row = con.execute(
+                    "SELECT symbol, trade_date, open, high, low, close, "
+                    "volume_shares, amount, currency, source, adjustment, fetched_at "
+                    "FROM aki_stock_daily("
+                    "'sh600000', DATE '2024-01-02', DATE '2024-01-02', "
+                    f"source='tencent', adjust='{adjust}')"
+                ).fetchone()
+
+                self.assertIsNotNone(row)
+                self.assertEqual(row[0], "sh600000")
+                self.assertEqual(row[1], date(2024, 1, 2))
+                for index, expected in enumerate(prices, start=2):
+                    self.assertAlmostEqual(row[index], expected)
+                self.assertEqual(row[6], 10_000)
+                self.assertAlmostEqual(row[7], amount)
+                self.assertEqual(row[8], "CNY")
+                self.assertEqual(row[9], "tencent")
+                self.assertEqual(row[10], adjust)
+                self.assertIsNotNone(row[11])
+                self.assert_tencent_request(
+                    "sh600000",
+                    "2024-01-02",
+                    "2024-01-02",
+                    adjust,
+                    request_number,
+                )
+
+    def test_tencent_share_volume_and_amount_units(self):
+        cases = (
+            ("sh688_volume_shares", "sh688012", 12_345, 6_230_000_000.0),
+            ("sh689_volume_cdrs", "sh689009", 2_345, 707_900_000.0),
+            ("other_code_volume_lots", "sz000001", 1_234_500, 1_245_225_000.0),
+        )
+        con = self.get_connection()
+
+        for request_number, (fixture_key, symbol, volume, amount) in enumerate(
+            cases, start=1
+        ):
+            with self.subTest(symbol=symbol):
+                self.use_fixture(fixture_key)
+                row = con.execute(
+                    "SELECT symbol, trade_date, volume_shares, amount "
+                    f"FROM aki_stock_daily('{symbol}', DATE '2024-02-01', "
+                    "DATE '2024-02-01', source='tencent', adjust='none')"
+                ).fetchone()
+
+                self.assertIsNotNone(row)
+                self.assertEqual(row[0], symbol)
+                self.assertEqual(row[1], date(2024, 2, 1))
+                self.assertEqual(row[2], volume)
+                self.assertAlmostEqual(row[3], amount)
+                self.assert_tencent_request(
+                    symbol, "2024-02-01", "2024-02-01", "none", request_number
+                )
+
+    def test_matching_identity_confirms_empty_prelisting_window(self):
+        self.use_fixture("prelisting_empty_matching_qt_identity")
+        con = self.get_connection()
+        rows = con.execute(
+            "SELECT * FROM aki_stock_daily("
+            "'sh689009', DATE '2019-01-01', DATE '2019-01-31', "
+            "source='tencent', adjust='none')"
+        ).fetchall()
+
+        self.assertEqual(rows, [])
+        self.assert_tencent_request(
+            "sh689009", "2019-01-01", "2019-01-31", "none", 1
+        )
+
+    def test_invalid_identity_duplicate_end_bound_and_qfq_fallback_fail_atomically(self):
+        cases = (
+            (
+                "identity_mismatch_in_qt",
+                "sh600000",
+                "2024-04-01",
+                "2024-04-01",
+                "none",
+            ),
+            (
+                "duplicate_dates",
+                "sh600000",
+                "2024-03-01",
+                "2024-03-01",
+                "none",
+            ),
+            (
+                "end_date_overflow_request_2024_01_02",
+                "sh600000",
+                "2024-01-02",
+                "2024-01-02",
+                "none",
+            ),
+            (
+                "ordinary_day_fallback_for_qfq_request",
+                "sh688981",
+                "2026-02-12",
+                "2026-02-12",
+                "qfq",
+            ),
+        )
+        con = self.get_connection()
+
+        for request_number, (fixture_key, symbol, start, end, adjust) in enumerate(
+            cases, start=1
+        ):
+            with self.subTest(fixture=fixture_key):
+                self.use_fixture(fixture_key)
+                with self.assertRaises(Exception) as ctx:
+                    con.execute(
+                        "SELECT * FROM aki_stock_daily("
+                        f"'{symbol}', DATE '{start}', DATE '{end}', "
+                        f"source='tencent', adjust='{adjust}')"
+                    ).fetchall()
+
+                self.assertIn("DUCKAKI_SOURCE_DATA", str(ctx.exception))
+                self.assert_tencent_request(
+                    symbol, start, end, adjust, request_number
+                )
+
+    def test_describe_and_ordinary_explain_do_not_request_tencent_data(self):
+        con = self.get_connection()
+        query = (
+            "SELECT * FROM aki_stock_daily("
+            "'sh600000', DATE '2024-01-02', DATE '2024-01-02', "
+            "source='tencent', adjust='qfq')"
+        )
+
+        con.execute(f"DESCRIBE {query}").fetchall()
+        con.execute(f"EXPLAIN {query}").fetchall()
+
+        self.assertEqual(self.server.request_count, 0)
+
+    def test_slow_tencent_response_respects_short_deadline(self):
+        self.use_fixture("none_day")
+        self.server.response_mode = "slow_drip"
+        previous_timeout = os.environ.get("DUCKAKI_TEST_TIMEOUT_MS")
+        os.environ["DUCKAKI_TEST_TIMEOUT_MS"] = "120"
+        started = time.perf_counter()
+        try:
+            con = self.get_connection()
+            with self.assertRaises(Exception) as ctx:
+                con.execute(
+                    "SELECT * FROM aki_stock_daily("
+                    "'sh600000', DATE '2024-01-02', DATE '2024-01-02', "
+                    "source='tencent', adjust='none')"
+                ).fetchall()
+            elapsed = time.perf_counter() - started
+
+            self.assertIn("DUCKAKI_SOURCE_ACCESS", str(ctx.exception))
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(self.server.request_count, 1)
+            self.assert_tencent_request(
+                "sh600000", "2024-01-02", "2024-01-02", "none", 1
+            )
+        finally:
+            if previous_timeout is None:
+                os.environ.pop("DUCKAKI_TEST_TIMEOUT_MS", None)
+            else:
+                os.environ["DUCKAKI_TEST_TIMEOUT_MS"] = previous_timeout
+
+    def test_interrupt_during_slow_tencent_body_returns_no_partial_rows(self):
+        fixture = json.loads(
+            json.dumps(
+                self.tencent_fixtures[
+                    "full_640_sufficient_lookback_start_2024_06_01_end_2025_10_01"
+                ]
+            )
+        )
+        fixture["data"]["sh600000"]["day"] = fixture["data"]["sh600000"]["day"][:366]
+        self.server.response_mode = "slow_body"
+        self.server.custom_body = json.dumps(fixture)
+        con = self.get_connection()
+        returned_rows = []
+        errors = []
+        query = (
+            "SELECT * FROM aki_stock_daily("
+            "'sh600000', DATE '2024-01-01', DATE '2024-12-31', "
+            "source='tencent', adjust='none')"
+        )
+
+        def consume_query():
+            try:
+                cursor = con.execute(query)
+                while True:
+                    batch = cursor.fetchmany(64)
+                    if not batch:
+                        break
+                    returned_rows.extend(batch)
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=consume_query)
+        thread.start()
+        self.assertTrue(self.server.request_started.wait(2.0))
+        self.assertTrue(self.server.body_started.wait(2.0))
+        con.interrupt()
+        thread.join(timeout=4.0)
+
+        self.assertFalse(thread.is_alive(), "Tencent query should terminate after interrupt")
+        self.assertTrue(errors, "Tencent query should fail after interrupt")
+        self.assertTrue(
+            any("Interrupt" in str(error) or "INTERRUPT" in str(error) for error in errors),
+            errors,
+        )
+        self.assertEqual(returned_rows, [])
+        self.assertEqual(self.server.request_count, 1)
 
 if __name__ == "__main__":
     unittest.main()
